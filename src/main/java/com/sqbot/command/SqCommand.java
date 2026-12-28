@@ -228,8 +228,7 @@ public final class SqCommand {
 			return 0;
 		}
 
-		Identifier id = BuiltInRegistries.ITEM.getKey(item);
-		String label = id == null ? itemText : id.toString();
+		String label = displayName(item);
 		boolean queued = FetchManager.submit(source.getServer(), player, item, label, amount);
 		if (!queued) {
 			source.sendFailure(Component.literal("任务提交失败"));
@@ -245,6 +244,8 @@ public final class SqCommand {
 
 	private static final java.util.Map<String, Item> NAME_INDEX = new java.util.HashMap<>();
 	private static final java.util.List<java.util.Map.Entry<String, Item>> CHINESE_NAMES = new java.util.ArrayList<>();
+	/** 物品 → 内置中文显示名（来自 zh_cn_items.json） */
+	private static final java.util.Map<Item, String> ITEM_CHINESE = new java.util.HashMap<>();
 	private static boolean indexBuilt;
 
 	/**
@@ -294,6 +295,7 @@ public final class SqCommand {
 			String translationKey = item.getDescriptionId();
 			String zh = chinese.get(translationKey);
 			if (zh != null) {
+				ITEM_CHINESE.put(item, zh);
 				registerName(zh, item, true);
 			}
 			String en = Component.translatable(translationKey).getString();
@@ -312,6 +314,27 @@ public final class SqCommand {
 		if (chinese) {
 			CHINESE_NAMES.add(java.util.Map.entry(key, item));
 		}
+	}
+
+	/**
+	 * 任务提示/日志里显示物品用的名字：优先用内置 zh_cn 中文名（如「荧石粉」），
+	 * 没有中文名时退回当前语言的原版显示名，最后才用物品 id。
+	 */
+	public static String displayName(Item item) {
+		if (item == null) {
+			return "?";
+		}
+		ensureItemIndex();
+		String zh = ITEM_CHINESE.get(item);
+		if (zh != null && !zh.isBlank()) {
+			return zh;
+		}
+		String translated = Component.translatable(item.getDescriptionId()).getString();
+		if (translated != null && !translated.isBlank() && !translated.equals(item.getDescriptionId())) {
+			return translated;
+		}
+		Identifier id = BuiltInRegistries.ITEM.getKey(item);
+		return id == null ? item.getDescriptionId() : id.toString();
 	}
 
 	/**
@@ -816,10 +839,10 @@ public final class SqCommand {
 			source.sendFailure(Component.literal("未知物品：" + itemText));
 			return 0;
 		}
-		Identifier key = BuiltInRegistries.ITEM.getKey(target);
+		String label = displayName(target);
 		FetchManager.submitConsole(source.getServer(), source.getLevel(), target,
-				key == null ? itemText : key.toString(), amount);
-		source.sendSuccess(() -> Component.literal("已提交控制台调试任务：" + itemText + " × " + amount), true);
+				label, amount);
+		source.sendSuccess(() -> Component.literal("已提交控制台调试任务：" + label + " × " + amount), true);
 		return 1;
 	}
 
