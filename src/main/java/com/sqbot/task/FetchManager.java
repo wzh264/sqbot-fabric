@@ -109,6 +109,11 @@ public final class FetchManager {
 		if (active.isDone()) {
 			BY_PLAYER.remove(active.requesterId());
 			active = null;
+			if (QUEUE.isEmpty()) {
+				// 所有玩家排队的任务都处理完了，才让 sqbot 走回它被召唤时的初始位置；
+				// 有新任务时 start()/TRAVEL 会重新设置移动目标，自动打断回程。
+				BotRegistry.sendSqbotHome();
+			}
 		}
 	}
 

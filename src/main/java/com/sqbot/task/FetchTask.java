@@ -230,6 +230,9 @@ public final class FetchTask {
 		Bot picker = picker();
 		ServerPlayer requester = server.getPlayerList().getPlayer(requesterId);
 		if (picker != null) {
+			// 新任务开始：如果 sqbot 正在走回初始召唤点，先停下回程（之后 TRAVEL 会设置新的目标）
+			picker.stopMoving();
+			picker.setCurrentBox(null);
 			if (!picker.isEmpty()) {
 				flushLeftovers = true;
 				SqBotMod.LOGGER.warn("[sq] {} 背包里有上次任务残留的物品，先塞给出货假人", pickerName);

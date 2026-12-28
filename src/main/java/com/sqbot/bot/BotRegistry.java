@@ -2,6 +2,7 @@ package com.sqbot.bot;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -11,10 +12,13 @@ import java.util.UUID;
 
 import com.sqbot.SqBotMod;
 
+import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
+import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.level.Level;
 import net.minecraft.world.phys.Vec3;
 
 /**
@@ -28,6 +32,11 @@ public final class BotRegistry {
 
 	private static final Map<String, Bot> BOTS = new LinkedHashMap<>();
 	private static final List<Pending> PENDING = new ArrayList<>();
+	/** 每只常驻假人被召唤时的初始位置（维度 + 坐标），只记在内存里。 */
+	private static final Map<String, Home> HOMES = new HashMap<>();
+
+	private record Home(ResourceKey<Level> dimension, Vec3 pos) {
+	}
 
 	private BotRegistry() {
 	}
@@ -84,7 +93,43 @@ public final class BotRegistry {
 		String lower = key(name);
 		PENDING.removeIf(pending -> key(pending.name).equals(lower));
 		PENDING.add(new Pending(name, requester == null ? null : requester.getUUID(), 60));
+		HOMES.put(lower, new Home(level.dimension(), pos));
 		FakePlayers.request(server, level, name, pos);
+		return true;
+	}
+
+	/**
+	 * 所有玩家排队的拾取任务都处理完后调用：让常驻拾取假人 sqbot 走回它被召唤时的初始位置。
+	 * 维度不同、初始点附近站不了、或寻路走不到时只记日志，不会瞬移。
+	 */
+	public static boolean sendSqbotHome() {
+		Bot bot = get(SQBOT);
+		if (bot == null) {
+			return false;
+		}
+		Home home = HOMES.get(key(SQBOT));
+		if (home == null) {
+			return false;
+		}
+		ServerLevel level = bot.level();
+		if (!level.dimension().equals(home.dimension())) {
+			SqBotMod.LOGGER.warn("[sq] sqbot 当前维度 {} 与初始召唤点维度 {} 不同，不回初始点",
+					level.dimension().identifier(), home.dimension().identifier());
+			return false;
+		}
+		BlockPos anchor = BlockPos.containing(home.pos());
+		BlockPos stand = WalkPath.standCellAt(level, anchor, 16, 8);
+		if (stand == null) {
+			SqBotMod.LOGGER.warn("[sq] sqbot 初始召唤点 ({}, {}, {}) 附近没有可站立的位置，无法走回",
+					String.format("%.1f", home.pos().x), String.format("%.1f", home.pos().y),
+					String.format("%.1f", home.pos().z));
+			return false;
+		}
+		bot.stopMoving();
+		bot.setMoveTarget(stand);
+		SqBotMod.LOGGER.info("[sq] 所有拾取任务已结束，sqbot 返回初始召唤点 ({}, {}, {})，站位 {}", 
+				String.format("%.1f", home.pos().x), String.format("%.1f", home.pos().y),
+				String.format("%.1f", home.pos().z), stand.toShortString());
 		return true;
 	}
 
@@ -132,6 +177,7 @@ public final class BotRegistry {
 		String lower = key(name);
 		PENDING.removeIf(pending -> key(pending.name).equals(lower));
 		BOTS.remove(lower);
+		HOMES.remove(lower);
 		ServerPlayer player = FakePlayers.find(server, name);
 		if (player == null) {
 			return false;
@@ -147,6 +193,7 @@ public final class BotRegistry {
 	public static void discardAll() {
 		BOTS.clear();
 		PENDING.clear();
+		HOMES.clear();
 	}
 
 	private static void notify(UUID requester, String text) {
