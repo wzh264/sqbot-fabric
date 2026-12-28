@@ -1,5 +1,9 @@
 package com.sqbot.bot;
 
+import java.util.HashMap;
+import java.util.Locale;
+import java.util.Map;
+
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.network.DisconnectionDetails;
 import net.minecraft.network.chat.Component;
@@ -20,8 +24,46 @@ import net.minecraft.world.phys.Vec3;
 public final class FakePlayers {
 	/** 主背包格数，不含盔甲和副手。 */
 	public static final int MAIN_SLOTS = 36;
+	/**
+	 * 模组本次运行里自己召唤出来的假人：小写名字 -> 实体 id。
+	 *
+	 * <p>同名假人可能是玩家自己用 /player 召的；只有实体 id 对得上，才说明是模组这次召唤的那一只，
+	 * 才允许往它背包里放物品、才允许把它下线。</p>
+	 */
+	private static final Map<String, Integer> OWNED = new HashMap<>();
 
 	private FakePlayers() {
+	}
+
+	/** 登记一只由模组召唤/确认归属的假人。 */
+	public static void markOwned(ServerPlayer player) {
+		if (player != null) {
+			OWNED.put(key(player.getScoreboardName()), player.getId());
+		}
+	}
+
+	/** 这只在线假人是不是模组自己召唤出来的那一只（名字 + 实体 id 都要对上）。 */
+	public static boolean isOwned(ServerPlayer player) {
+		if (player == null) {
+			return false;
+		}
+		Integer id = OWNED.get(key(player.getScoreboardName()));
+		return id != null && id == player.getId();
+	}
+
+	/** 模组把某只自己召唤的假人下线后，忘掉它的归属登记。 */
+	public static void forgetOwned(String name) {
+		if (name != null) {
+			OWNED.remove(key(name));
+		}
+	}
+
+	public static void clearOwned() {
+		OWNED.clear();
+	}
+
+	private static String key(String name) {
+		return name == null ? "" : name.toLowerCase(Locale.ROOT);
 	}
 
 	/**

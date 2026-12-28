@@ -10,6 +10,7 @@ import java.util.UUID;
 import com.sqbot.SqBotMod;
 import com.sqbot.bot.Bot;
 import com.sqbot.bot.BotRegistry;
+import com.sqbot.bot.FakePlayers;
 
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
@@ -119,6 +120,7 @@ public final class FetchManager {
 		BY_PLAYER.clear();
 		active = null;
 		BotRegistry.discardAll();
+		FakePlayers.clearOwned();
 		SqBotMod.LOGGER.info("[sq] 已清空所有任务和假人");
 	}
 }
