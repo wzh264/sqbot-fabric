@@ -312,7 +312,7 @@ public final class FetchTask {
 			boundUsed = true;
 		}
 		FakePlayers.request(server, level, candidate, spawn);
-		SqBotMod.LOGGER.info("已请求召唤出货假人 {} @ {}", candidate, spawn);
+		SqBotMod.LOGGER.info("已请求召唤出货假人 {}，位置 {}", candidate, spawn);
 		return true;
 	}
 

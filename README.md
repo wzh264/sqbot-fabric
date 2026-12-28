@@ -20,7 +20,7 @@ Minecraft **26.3 / Fabric**（Loader 0.20.1+，Fabric API 0.170.0+26.3，Java 25
 ## 安装
 
 1. 服务端装好 Fabric Loader、Fabric API、Carpet。
-2. 把 `build/libs/sqbot-1.2.10.jar` 放进 `mods/`。
+2. 把 `build/libs/sqbot-1.2.11.jar` 放进 `mods/`。
 3. 重启服务器。
 
 ## 指令
@@ -158,7 +158,8 @@ Minecraft **26.3 / Fabric**（Loader 0.20.1+，Fabric API 0.170.0+26.3，Java 25
 ./gradlew build
 ```
 
-产物：`build/libs/sqbot-1.2.10.jar`
+产物：`build/libs/sqbot-1.2.11.jar`
+
 
 
 
