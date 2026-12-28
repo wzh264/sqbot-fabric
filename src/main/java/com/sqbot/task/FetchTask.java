@@ -155,9 +155,17 @@ public final class FetchTask {
 	/**
 	 * 拾取假人的召唤位置：玩家就在仓库附近时直接召唤在玩家脚下（能看见它走过去），
 	 * 玩家离得太远就召唤在第一个有合格站位的箱子旁边，免得走一大段路；
-	 * 不会把假人直接塞进箱子方块里。
+	 * 不会把假人直接塞进箱子方块里，也不会召在悬空的玩家脚下。
 	 */
 	private Vec3 pickerSpawnPoint() {
+		return pickerSpawnPoint(true);
+	}
+
+	/**
+	 * @param preferRequester true：玩家就在仓库旁且站在实地上时召在玩家脚下；
+	 *                        false：必须召在箱子旁验证过的合格站位上（重召远处的 sqbot 时用）。
+	 */
+	private Vec3 pickerSpawnPoint(boolean preferRequester) {
 		ServerPlayer requester = server.getPlayerList().getPlayer(requesterId);
 		Vec3 nearBox = null;
 		for (BlockPos box : boxes) {
@@ -168,18 +176,26 @@ public final class FetchTask {
 				break;
 			}
 		}
-		if (requester != null && requester.level() == level
-				&& (nearBox == null || requester.position().distanceToSqr(nearBox) <= 64.0D * 64.0D)) {
+		if (preferRequester && requester != null && requester.level() == level
+				&& isStandingAt(level, requester.position())
+				&& (nearBox == null || (requester.position().distanceToSqr(nearBox) <= 64.0D * 64.0D
+						&& Math.abs(requester.getY() - nearBox.y) <= 8.0D))) {
 			return requester.position();
 		}
 		if (nearBox != null) {
 			return nearBox;
 		}
-		if (requester != null && requester.level() == level) {
+		if (preferRequester && requester != null && requester.level() == level) {
 			return requester.position();
 		}
 		return boxes.isEmpty() ? Vec3.atCenterOf(BlockPos.ZERO.above(64))
 				: Vec3.atBottomCenterOf(boxes.get(0)).add(0.0D, 1.0D, 0.0D);
+	}
+
+	/** 脚下 1e-3 处有碰撞方块，才算是站在实地上（不是悬空/飞行）。 */
+	private boolean isStandingAt(ServerLevel level, Vec3 pos) {
+		BlockPos below = BlockPos.containing(pos.x, pos.y - 1.0E-3D, pos.z);
+		return !level.getBlockState(below).getCollisionShape(level, below).isEmpty();
 	}
 
 	// ------------------------------------------------------------------
@@ -212,6 +228,17 @@ public final class FetchTask {
 		}
 
 		Bot picker = picker();
+		ServerPlayer requester = server.getPlayerList().getPlayer(requesterId);
+		if (picker != null && !pickerCanReachAnyBox(picker)) {
+			// 在线的 sqbot 可能在另一个仓库、卡在走不到的地方或落在可走网格之外：
+			// 它相对新任务来说是“失联”的，重新用同一个名字召唤到目标仓库旁的合格站位上，
+			// 而不是把每个箱子都当成走不到直接跳过（旧版则会直线冲过去再瞬移）。
+			SqBotMod.LOGGER.warn("[sq] 拾取假人 {} 当前在 {}（所在格 {}）走不到任何目标箱子，重新召唤到仓库旁",
+					pickerName, picker.position(), picker.player().blockPosition().toShortString());
+			message(requesterName + " 拾取假人【" + pickerName + "】离目标仓库太远或走不过来，重新召唤到仓库旁");
+			BotRegistry.request(pickerName, level, pickerSpawnPoint(false), requester);
+			picker = null;
+		}
 		if (picker != null) {
 			if (!picker.isEmpty()) {
 				flushLeftovers = true;
@@ -219,8 +246,7 @@ public final class FetchTask {
 			}
 		} else {
 			if (!BotRegistry.isPending(pickerName)) {
-				BotRegistry.request(pickerName, level, pickerSpawnPoint(),
-						server.getPlayerList().getPlayer(requesterId));
+				BotRegistry.request(pickerName, level, pickerSpawnPoint(), requester);
 				message(requesterName + " 拾取假人【" + pickerName + "】不在线，正在用 Carpet 召唤它");
 			}
 			pickerWait = 60;
@@ -237,6 +263,31 @@ public final class FetchTask {
 		for (BlockPos box : boxes) {
 			if (!Bot.standCandidatesNear(level, box, Vec3.atCenterOf(box)).isEmpty()) {
 				return true;
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * 当前在线的拾取假人是否能走到任意一个目标箱子的任意一个合格站位。
+	 * 返回 false 时（距离/高度超出寻路范围、不在可站网格上、被隔开）任务会把它重新召唤到仓库旁。
+	 */
+	private boolean pickerCanReachAnyBox(Bot picker) {
+		BlockPos start = picker.player().blockPosition();
+		if (WalkPath.standCellAt(level, start) == null) {
+			return false;
+		}
+		int tries = 0;
+		for (BlockPos box : boxes) {
+			for (BlockPos candidate : Bot.standCandidatesNear(level, box, picker.position())) {
+				// 正常情况下第一个箱子最近的候选就能走通；这里最多试 12 次，避免大仓库里为“重召判断”
+				// 连跑几十次 A*。超出的候选留给 TRAVEL 阶段逐个“走不到就跳过”处理。
+				if (++tries > 12) {
+					return true;
+				}
+				if (WalkPath.find(level, start, candidate, WalkPath.DEFAULT_MAX_NODES) != null) {
+					return true;
+				}
 			}
 		}
 		return false;
@@ -647,12 +698,26 @@ public final class FetchTask {
 	 */
 	private BlockPos chooseReachableStand(Bot picker, BlockPos box) {
 		List<BlockPos> candidates = Bot.standCandidatesNear(level, box, picker.position());
+		if (candidates.isEmpty()) {
+			SqBotMod.LOGGER.warn("[sq] 箱子 {} 周围没有合格站位（被方块/其它箱子围死，或箱子被上方方块挡住）",
+					box.toShortString());
+			return null;
+		}
 		BlockPos start = picker.player().blockPosition();
+		BlockPos startCell = WalkPath.standCellAt(level, start);
+		if (startCell == null) {
+			SqBotMod.LOGGER.warn("[sq] 拾取假人当前格 {}（脚高 {}）归不到可站立格上，无法寻路", start.toShortString(),
+					picker.position().y);
+			return null;
+		}
 		for (BlockPos candidate : candidates) {
 			if (WalkPath.find(level, start, candidate, WalkPath.DEFAULT_MAX_NODES) != null) {
 				return candidate;
 			}
 		}
+		SqBotMod.LOGGER.warn("[sq] 箱子 {} 有 {} 个候选站位，但从 {}（格 {}）都走不到（距离/高度超出寻路范围或被隔开），距离 {} 格",
+				box.toShortString(), candidates.size(), picker.position(), startCell.toShortString(),
+				String.format("%.1f", Math.sqrt(picker.position().distanceToSqr(Vec3.atCenterOf(box)))));
 		return null;
 	}
 

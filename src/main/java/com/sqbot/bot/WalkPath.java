@@ -27,8 +27,8 @@ public final class WalkPath {
 	private static final int MAX_HORIZONTAL_RANGE = 96;
 	/** 搜索范围：竖直高度差上限。 */
 	private static final int MAX_VERTICAL_RANGE = 24;
-	/** 最多往下掉几格。 */
-	private static final int MAX_FALL = 3;
+	/** 最多往下掉几格（假人落地不受摔落伤害，多层货架也能直接下来）。 */
+	private static final int MAX_FALL = 6;
 
 	private static final int[][] HORIZONTAL = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } };
 	private static final double WALK_COST = 1.0D;
