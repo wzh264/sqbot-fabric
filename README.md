@@ -20,7 +20,7 @@ Minecraft **26.3 / Fabric**（Loader 0.20.1+，Fabric API 0.170.0+26.3，Java 25
 ## 安装
 
 1. 服务端装好 Fabric Loader、Fabric API、Carpet。
-2. 把 `build/libs/sqbot-1.2.7.jar` 放进 `mods/`。
+2. 把 `build/libs/sqbot-1.2.8.jar` 放进 `mods/`。
 3. 重启服务器。
 
 ## 指令
@@ -137,7 +137,7 @@ Minecraft **26.3 / Fabric**（Loader 0.20.1+，Fabric API 0.170.0+26.3，Java 25
 - 所有假人都是 Carpet 假人玩家（`ServerPlayer`）。因为底层就是玩家，`container.startOpen(player)` 天然能播原版开盖动画，不需要自造实体或伪造 `ContainerUser`。
 - Carpet 的 `/player <名字> spawn` 是**延迟一个 tick 才登录**，所以召唤后由每 tick 的 `BotRegistry.tick` 轮询确认（60 tick 超时），不能在同一 tick 里就取假人。
 - Carpet 会把名字首字母大写（`sqbot` → `Sqbot`），所有按名字查找都忽略大小写。
-- 移动是每 tick 把假人位置推进 0.34 格（跨区块时顺手调 `ServerChunkCache.move` 修正追踪），卡住 80 tick 后直接落到目标点。观感是平滑滑行而不是迈腿走路；复杂地形不如原版寻路。
+- **走路是真走路**（1.2.8 起）：先在「能站人的格子」上做网格 A\* 求路线，再用原版实体运动 `move(MoverType.SELF, …)` 一格一格走——带方块碰撞，所以撞墙会停、不会穿箱子穿墙；上一格台阶会自动起跳（自己算重力与跳跃，因为原版 tick 会每帧重置 `onGround`，靠不住）；往下 1~3 格会自动掉下去。速度 0.215 格/tick ≈ 原版走路 4.3 格/秒。撞墙累计 40 tick 重新找路，连续 3 次找不到才直接落到目标点（这是最后的兜底，正常仓库里几乎不会触发）；掉出路线 6 格以上（掉崖、掉虚空）也会重新找路，找不到就把人拉回目标旁，不会一直往下掉。
 - 离线服务器上 Carpet 召唤时会去 Mojang 查档案、查不到会抛 404 异常，模组会吞掉这个异常并继续等假人上线。
 - 同一时间只有一个拾取假人在执行一个任务，其他玩家的任务排队。
 - 任务开始时如果拾取假人背包里有上次任务的残留物品，**不删除**，会先全部塞给当前出货假人并写日志；装不下的留在拾取假人背包里。
@@ -149,7 +149,8 @@ Minecraft **26.3 / Fabric**（Loader 0.20.1+，Fabric API 0.170.0+26.3，Java 25
 ./gradlew build
 ```
 
-产物：`build/libs/sqbot-1.2.7.jar`
+产物：`build/libs/sqbot-1.2.8.jar`
+
 
 
 

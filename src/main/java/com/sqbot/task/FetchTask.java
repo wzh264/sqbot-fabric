@@ -253,9 +253,10 @@ public final class FetchTask {
 			ignoredItems = ignored[1];
 		}
 
-		SqBotMod.LOGGER.info("[sq] 扫描完成：候选容器 {} 个，含目标物品 {} 个，预计 {} 个，耗时 {} ms"
-				+ (insufficient ? "；另有 {} 个非白名单容器（漏斗/发射器/投掷器/熔炉等）里有 {} 个目标物品，未计入" : ""),
-				candidates.size(), boxes.size(), estimated, millis, ignoredContainers, ignoredItems);
+		SqBotMod.LOGGER.info("[sq] 扫描完成：候选容器 " + candidates.size() + " 个，含目标物品 " + boxes.size()
+				+ " 个，预计 " + estimated + " 个，耗时 " + millis + " ms"
+				+ (insufficient ? "；另有 " + ignoredContainers + " 个非白名单容器（漏斗/发射器/投掷器/熔炉等）里有 "
+						+ ignoredItems + " 个目标物品，未计入" : ""));
 
 		if (boxes.isEmpty()) {
 			if (ignoredItems > 0) {
