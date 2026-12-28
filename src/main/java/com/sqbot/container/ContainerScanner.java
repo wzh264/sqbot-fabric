@@ -48,6 +48,55 @@ public final class ContainerScanner {
 	}
 
 	/**
+	 * 大箱子的另一半在哪；不是大箱子（单箱、木桶、潜影盒）就返回 null。
+	 */
+	public static BlockPos chestPartner(ServerLevel level, BlockPos pos) {
+		net.minecraft.world.level.block.state.BlockState state = level.getBlockState(pos);
+		if (!(state.getBlock() instanceof net.minecraft.world.level.block.ChestBlock)) {
+			return null;
+		}
+		if (state.getValue(net.minecraft.world.level.block.ChestBlock.TYPE)
+				== net.minecraft.world.level.block.state.properties.ChestType.SINGLE) {
+			return null;
+		}
+		BlockPos partner = net.minecraft.world.level.block.ChestBlock.getConnectedBlockPos(pos, state);
+		net.minecraft.world.level.block.state.BlockState other = level.getBlockState(partner);
+		if (other.getBlock() instanceof net.minecraft.world.level.block.ChestBlock
+				&& other.getValue(net.minecraft.world.level.block.ChestBlock.TYPE)
+						!= net.minecraft.world.level.block.state.properties.ChestType.SINGLE) {
+			return partner;
+		}
+		return null;
+	}
+
+	/**
+	 * 这个方块算不算「在区域里」。
+	 *
+	 * <p>大箱子是一个整体，只要**任意一半**在区域内就整箱算在区域内——否则区域边界正好切在大箱子缝上时，
+	 * 另一半里的物品会永远扫不到、也取不到。</p>
+	 */
+	public static boolean insideRegion(ServerLevel level, WarehouseRegion region, BlockPos pos) {
+		if (region.contains(pos)) {
+			return true;
+		}
+		BlockPos partner = chestPartner(level, pos);
+		return partner != null && region.contains(partner);
+	}
+
+	/**
+	 * 这个位置的容器是否落在当前维度的任一拾取区域里（大箱子按整箱判断）。
+	 */
+	public static boolean reachable(ServerLevel level, BlockPos pos) {
+		String dimension = level.dimension().identifier().toString();
+		for (WarehouseRegion region : RegionStore.inDimension(dimension)) {
+			if (insideRegion(level, region, pos)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/**
 	 * 扫描单个区域里已加载的容器方块。
 	 */
 	public static List<BlockPos> scanRegion(ServerLevel level, WarehouseRegion region) {
@@ -63,7 +112,7 @@ public final class ContainerScanner {
 						continue;
 					}
 					BlockPos pos = blockEntity.getBlockPos();
-					if (region.contains(pos)) {
+					if (insideRegion(level, region, pos)) {
 						found.add(pos.immutable());
 					}
 				}
@@ -127,7 +176,7 @@ public final class ContainerScanner {
 						if (!(blockEntity instanceof Container container) || isAllowed(blockEntity)) {
 							continue;
 						}
-						if (!region.contains(blockEntity.getBlockPos())) {
+						if (!insideRegion(level, region, blockEntity.getBlockPos())) {
 							continue;
 						}
 						found.add(blockEntity.getBlockPos().immutable());
@@ -162,7 +211,7 @@ public final class ContainerScanner {
 				}
 				loaded++;
 				for (BlockEntity blockEntity : chunk.getBlockEntities().values()) {
-					if (!(blockEntity instanceof Container) || !region.contains(blockEntity.getBlockPos())) {
+					if (!(blockEntity instanceof Container) || !insideRegion(level, region, blockEntity.getBlockPos())) {
 						continue;
 					}
 					if (blockEntity instanceof ChestBlockEntity) {

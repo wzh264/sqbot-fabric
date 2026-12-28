@@ -82,6 +82,11 @@ public final class SqCommand {
 												.executes(SqCommand::editRegionKeepComment)
 												.then(Commands.argument("comment", StringArgumentType.greedyString())
 														.executes(SqCommand::editRegion))))))
+				.then(Commands.literal("probe")
+						.requires(admin())
+						.executes(SqCommand::probeHere)
+						.then(Commands.argument("pos", BlockPosArgument.blockPos())
+								.executes(SqCommand::probeAt)))
 				.then(Commands.literal("delregion")
 						.requires(admin())
 						.then(Commands.argument("index", IntegerArgumentType.integer(1))
@@ -141,6 +146,7 @@ public final class SqCommand {
 
 		section(source, "【调试】");
 		entry(source, "/sq debug <物品> <数量>", "[管理员] 用控制台身份跑一次任务，物品写法同上");
+		entry(source, "/sq probe [坐标]", "[管理员] 体检某个方块：在不在区域里、区块加载没、是不是白名单容器、里面有什么物品；不填坐标就查自己脚下");
 		entry(source, "/sq help", "显示这份帮助");
 
 		section(source, "【说明】");
@@ -641,6 +647,133 @@ public final class SqCommand {
 		if (total == 0 && prep[1] >= 0) {
 			String hint = "      新范围里一个箱子/木桶/潜影盒都没数到，可以用 /sq show " + index + " 画一下边框看看框到哪儿了";
 			source.sendSuccess(() -> Component.literal(hint).withStyle(ChatFormatting.RED), true);
+		}
+		return 1;
+	}
+
+	private static int probeHere(com.mojang.brigadier.context.CommandContext<CommandSourceStack> context)
+			throws com.mojang.brigadier.exceptions.CommandSyntaxException {
+		ServerPlayer player = context.getSource().getPlayerOrException();
+		return probe(context.getSource(), player.blockPosition());
+	}
+
+	private static int probeAt(com.mojang.brigadier.context.CommandContext<CommandSourceStack> context) {
+		return probe(context.getSource(), BlockPosArgument.getBlockPos(context, "pos"));
+	}
+
+	/**
+	 * /sq probe [坐标]：体检某一个方块，说清楚它到底为什么能被取货、或者为什么取不到。
+	 */
+	private static int probe(CommandSourceStack source, BlockPos pos) {
+		ServerLevel level = source.getLevel();
+		String dimension = level.dimension().identifier().toString();
+		String where = pos.getX() + ", " + pos.getY() + ", " + pos.getZ();
+
+		source.sendSuccess(() -> Component.literal("体检 " + where + "（" + dimension + "）")
+				.withStyle(ChatFormatting.GOLD), false);
+
+		// 1) 区域
+		List<WarehouseRegion> all = RegionStore.regions();
+		boolean inAny = false;
+		StringBuilder hit = new StringBuilder();
+		for (int i = 0; i < all.size(); i++) {
+			WarehouseRegion region = all.get(i);
+			if (!region.sameDimension(dimension)) {
+				continue;
+			}
+			if (ContainerScanner.insideRegion(level, region, pos)) {
+				inAny = true;
+				if (hit.length() > 0) {
+					hit.append("、");
+				}
+				hit.append("#").append(i + 1).append(" ").append(region.describe());
+			}
+		}
+		if (inAny) {
+			String text = "  区域：在 " + hit + " 里  ✓";
+			source.sendSuccess(() -> Component.literal(text).withStyle(ChatFormatting.GREEN), false);
+		} else {
+			String text = "  区域：不在本维度的任何拾取区域里  ✗（本维度共 " + RegionStore.inDimension(dimension).size()
+					+ " 个区域）";
+			source.sendSuccess(() -> Component.literal(text).withStyle(ChatFormatting.RED), false);
+		}
+
+		// 2) 区块
+		int chunkX = pos.getX() >> 4;
+		int chunkZ = pos.getZ() >> 4;
+		boolean loaded = level.getChunkSource().getChunkNow(chunkX, chunkZ) != null;
+		String chunkText = "  区块：" + chunkX + ", " + chunkZ + (loaded ? " 已加载  ✓" : " 未加载  ✗");
+		source.sendSuccess(() -> Component.literal(chunkText).withStyle(loaded ? ChatFormatting.GREEN : ChatFormatting.RED),
+				false);
+
+		// 3) 方块本身
+		net.minecraft.world.level.block.state.BlockState state = level.getBlockState(pos);
+		Identifier blockId = BuiltInRegistries.BLOCK.getKey(state.getBlock());
+		String blockText = "  方块：" + (blockId == null ? "未知" : blockId.toString());
+		source.sendSuccess(() -> Component.literal(blockText).withStyle(ChatFormatting.WHITE), false);
+
+		BlockPos partner = ContainerScanner.chestPartner(level, pos);
+		if (partner != null) {
+			boolean partnerIn = false;
+			for (WarehouseRegion region : RegionStore.inDimension(dimension)) {
+				if (region.contains(partner)) {
+					partnerIn = true;
+					break;
+				}
+			}
+			String partnerText = "  大箱子另一半：" + partner.getX() + ", " + partner.getY() + ", " + partner.getZ()
+					+ (partnerIn ? "（在区域内 ✓）" : "（不在区域内，但整箱按在区域内处理，照样会取）");
+			source.sendSuccess(() -> Component.literal(partnerText).withStyle(ChatFormatting.GRAY), false);
+		}
+
+		// 4) 容器与内容
+		net.minecraft.world.level.block.entity.BlockEntity blockEntity = level.getBlockEntity(pos);
+		if (blockEntity == null) {
+			source.sendSuccess(() -> Component.literal("  容器：这里没有方块实体，不是容器  ✗")
+					.withStyle(ChatFormatting.RED), false);
+			return 1;
+		}
+		if (!(blockEntity instanceof net.minecraft.world.Container container)) {
+			source.sendSuccess(() -> Component.literal("  容器：这个方块实体不是容器  ✗")
+					.withStyle(ChatFormatting.RED), false);
+			return 1;
+		}
+
+		boolean allowed = ContainerScanner.isAllowed(blockEntity);
+		String typeName = blockEntity.getClass().getSimpleName();
+		String allowedText = "  白名单：" + (allowed ? "✓ 可以取货" : "✗ 不在白名单（只认箱子/木桶/潜影盒），永远不会打开它")
+				+ "  ｜ 容器格数 " + container.getContainerSize() + "（" + typeName + "）";
+		source.sendSuccess(() -> Component.literal(allowedText)
+				.withStyle(allowed ? ChatFormatting.GREEN : ChatFormatting.RED), false);
+
+		java.util.Map<String, Integer> counts = new java.util.LinkedHashMap<>();
+		for (int slot = 0; slot < container.getContainerSize(); slot++) {
+			net.minecraft.world.item.ItemStack stack = container.getItem(slot);
+			if (stack.isEmpty()) {
+				continue;
+			}
+			Identifier id = BuiltInRegistries.ITEM.getKey(stack.getItem());
+			String name = id == null ? stack.getHoverName().getString() : id.toString();
+			counts.merge(name, stack.getCount(), Integer::sum);
+		}
+		if (counts.isEmpty()) {
+			source.sendSuccess(() -> Component.literal("  物品：这个容器是空的").withStyle(ChatFormatting.GRAY), false);
+		} else {
+			StringBuilder items = new StringBuilder("  物品：");
+			int shown = 0;
+			for (java.util.Map.Entry<String, Integer> entry : counts.entrySet()) {
+				if (shown >= 8) {
+					items.append(" …");
+					break;
+				}
+				if (shown > 0) {
+					items.append("、");
+				}
+				items.append(entry.getKey()).append(" ×").append(entry.getValue());
+				shown++;
+			}
+			String text = items.toString();
+			source.sendSuccess(() -> Component.literal(text).withStyle(ChatFormatting.WHITE), false);
 		}
 		return 1;
 	}

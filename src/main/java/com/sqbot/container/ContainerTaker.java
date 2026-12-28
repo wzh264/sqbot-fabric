@@ -4,7 +4,6 @@ import java.util.List;
 
 import com.sqbot.item.ItemStacks;
 import com.sqbot.item.ShulkerBoxes;
-import com.sqbot.region.RegionStore;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
@@ -76,8 +75,7 @@ public final class ContainerTaker {
 			return result;
 		}
 
-		String dimension = level.dimension().identifier().toString();
-		if (!RegionStore.containsAny(pos, dimension) || !level.isLoaded(pos)) {
+		if (!ContainerScanner.reachable(level, pos) || !level.isLoaded(pos)) {
 			return result;
 		}
 		BlockEntity blockEntity = level.getBlockEntity(pos);
