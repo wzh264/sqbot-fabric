@@ -52,6 +52,10 @@ public final class ContainerTaker {
 			return result;
 		}
 
+		if (!ContainerScanner.isAllowed(blockEntity)) {
+			return result;
+		}
+
 		result.containersTouched = 1;
 		int capacity = ShulkerBoxes.capacity(item);
 		int remaining = want;

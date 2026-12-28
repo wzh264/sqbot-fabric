@@ -11,17 +11,31 @@ import com.sqbot.region.WarehouseRegion;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.Container;
+import net.minecraft.world.level.block.entity.BarrelBlockEntity;
 import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.level.block.entity.ChestBlockEntity;
+import net.minecraft.world.level.block.entity.ShulkerBoxBlockEntity;
 import net.minecraft.world.level.chunk.LevelChunk;
 
 /**
  * 扫描 /sq qx 区域内、已经加载出来的容器方块。
  *
- * <p>只遍历区域覆盖到的已加载区块里的方块实体，不会逐个方块判断，
- * 也不会去加载新区块。</p>
+ * <p>只认箱子（含大箱子的两半）、木桶、潜影盒三类容器；熔炉、漏斗、发射器、投掷器、
+ * 合成器、酿造台等其它 Container 一律跳过，模组不会去碰它们。</p>
+ *
+ * <p>只遍历区域覆盖到的已加载区块里的方块实体，不会逐个方块判断，也不会去加载新区块。</p>
  */
 public final class ContainerScanner {
 	private ContainerScanner() {
+	}
+
+	/**
+	 * 这个容器是否允许被拾取假人打开。只放行箱子、木桶、潜影盒。
+	 */
+	public static boolean isAllowed(BlockEntity blockEntity) {
+		return blockEntity instanceof ChestBlockEntity
+				|| blockEntity instanceof BarrelBlockEntity
+				|| blockEntity instanceof ShulkerBoxBlockEntity;
 	}
 
 	public static List<BlockPos> scan(ServerLevel level) {
@@ -41,7 +55,7 @@ public final class ContainerScanner {
 						continue;
 					}
 					for (BlockEntity blockEntity : chunk.getBlockEntities().values()) {
-						if (!(blockEntity instanceof Container)) {
+						if (!(blockEntity instanceof Container) || !isAllowed(blockEntity)) {
 							continue;
 						}
 						BlockPos pos = blockEntity.getBlockPos();
