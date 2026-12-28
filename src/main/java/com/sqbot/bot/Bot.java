@@ -428,6 +428,7 @@ public final class Bot {
 	/**
 	 * 箱子旁边所有「真的站得进去、眼睛也看得见箱子」的候选站位，按优先级排好：
 	 * 同一层的四个相邻格 → 下一层的四个相邻格（站在下方抬头取）→ 上一层的四个相邻格（站在上方取）
+	 * → 同层水平距离 2~3 格的附近格（正前方被漏斗等占住时退一步站到过道里）
 	 * → 再往下的 2~5 格（整面箱子墙时沿着旁边往下找地面）。同一优先级里离 {@code from} 近的在前。
 	 *
 	 * <p>找不到就返回空列表——<b>不会</b>再退回 {@code box.above()} 这种可能是箱子本身/
@@ -444,10 +445,28 @@ public final class Bot {
 				} else if (tier == 2) {
 					candidate = candidate.above();
 				}
-				// 同层相邻就是「站到箱子正前方」，不需要视线采样（箱子正上方有别的箱子时，
-				// 旧的 3 点采样会把下方的箱子误判成被挡住——5 层箱子墙最下面一排因此永远选不到站位）
-				if (isValidStand(level, candidate, box, tier == 0)) {
+				// 不做视线采样：模组开盖用方块事件，不依赖真实射线点击；只要这格站得住、
+				// 去得到，就能从这一面打开箱子（箱子正上方有箱子/前方有漏斗时也不会误判）
+				if (isValidStand(level, candidate, box)) {
 					sameTier.add(candidate);
+				}
+			}
+			sameTier.sort(Comparator.comparingDouble(c -> from.distanceToSqr(Vec3.atBottomCenterOf(c))));
+			result.addAll(sameTier);
+		}
+		// 四周同层相邻格都站不了（例如箱子正前方一格是漏斗，而漏斗格净空不够站人）：
+		// 退一步站到箱子同层、水平距离 2~3 格的过道里，用方块事件打开箱子。
+		for (int radius = 2; radius <= 3; radius++) {
+			List<BlockPos> sameTier = new ArrayList<>();
+			for (int dx = -radius; dx <= radius; dx++) {
+				for (int dz = -radius; dz <= radius; dz++) {
+					if (Math.max(Math.abs(dx), Math.abs(dz)) != radius) {
+						continue;
+					}
+					BlockPos candidate = box.offset(dx, 0, dz);
+					if (isValidStand(level, candidate, box)) {
+						sameTier.add(candidate);
+					}
 				}
 			}
 			sameTier.sort(Comparator.comparingDouble(c -> from.distanceToSqr(Vec3.atBottomCenterOf(c))));
@@ -459,7 +478,7 @@ public final class Bot {
 			List<BlockPos> sameTier = new ArrayList<>();
 			for (Direction direction : Direction.Plane.HORIZONTAL) {
 				BlockPos candidate = box.relative(direction).below(down);
-				if (isValidStand(level, candidate, box, false)) {
+				if (isValidStand(level, candidate, box)) {
 					sameTier.add(candidate);
 				}
 			}
@@ -479,46 +498,13 @@ public final class Bot {
 		return standPointNear(level, box, Vec3.atCenterOf(box));
 	}
 
-	/**
-	 * 站得住、区块已加载，才算是能开这个箱子的站位。
-	 * 同层相邻格（{@code adjacentSameLevel}）直接算合格；下层/上层/更远的格子还要求眼睛能看到箱子。
-	 */
-	private static boolean isValidStand(ServerLevel level, BlockPos stand, BlockPos box, boolean adjacentSameLevel) {
+	/** 站得住、区块已加载，才算是能开这个箱子的站位（模组用方块事件开盖，不要求射线可见）。 */
+	private static boolean isValidStand(ServerLevel level, BlockPos stand, BlockPos box) {
 		if (stand.equals(box) || !level.isLoaded(box)) {
 			return false;
 		}
-		// 与寻路使用同一套「能站人」标准（按真实碰撞体，楼梯/半砖/地毯等薄地面也算）
-		double standFeetY = WalkPath.standFeetY(level, stand);
-		if (Double.isNaN(standFeetY)) {
-			return false;
-		}
-		if (adjacentSameLevel) {
-			return true;
-		}
-		return eyesCanSee(level, stand, standFeetY, box);
+		return WalkPath.canStand(level, stand);
 	}
-
-	/** 站位的眼睛到箱子的直线上没有被别的实心方块挡住（眼睛按实际脚高 + 1.62 算）。 */
-	private static boolean eyesCanSee(ServerLevel level, BlockPos stand, double standFeetY, BlockPos box) {
-		Vec3 eye = new Vec3(stand.getX() + 0.5D, standFeetY + PLAYER_EYE_HEIGHT, stand.getZ() + 0.5D);
-		Vec3 target = Vec3.atCenterOf(box);
-		// 只沿着视线采样中间点，避免依赖 clip 的具体签名
-		for (int step = 1; step <= 3; step++) {
-			double t = step / 4.0D;
-			Vec3 point = eye.lerp(target, t);
-			BlockPos pos = BlockPos.containing(point);
-			if (pos.equals(box)) {
-				return true;
-			}
-			if (!level.getBlockState(pos).getCollisionShape(level, pos).isEmpty()) {
-				return false;
-			}
-		}
-		return true;
-	}
-
-	/** 玩家眼睛高度（原版 Player 的站立眼高）。 */
-	private static final double PLAYER_EYE_HEIGHT = 1.62D;
 
 	// ------------------------------------------------------------------
 	// 开箱观感
