@@ -14,9 +14,9 @@ import com.sqbot.region.RegionStore;
 import com.sqbot.region.WarehouseRegion;
 import com.sqbot.task.FetchManager;
 
+import net.minecraft.ChatFormatting;
 import net.minecraft.commands.CommandSourceStack;
-import net.minecraft.commands.Commands;
-import net.minecraft.commands.arguments.coordinates.BlockPosArgument;
+import net.minecraft.commands.Commands;import net.minecraft.commands.arguments.coordinates.BlockPosArgument;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
@@ -38,6 +38,9 @@ public final class SqCommand {
 
 	public static void register(CommandDispatcher<CommandSourceStack> dispatcher) {
 		dispatcher.register(Commands.literal("sq")
+				.executes(SqCommand::help)
+				.then(Commands.literal("help")
+						.executes(SqCommand::help))
 				.then(Commands.literal("fetch")
 						.then(Commands.argument("item", StringArgumentType.word())
 								.then(Commands.argument("count", IntegerArgumentType.integer(1))
@@ -90,6 +93,60 @@ public final class SqCommand {
 	}
 
 	// ------------------------------------------------------------------
+
+	/**
+	 * /sq 或 /sq help：把模组的全部功能和注释列出来。
+	 */
+	private static int help(com.mojang.brigadier.context.CommandContext<CommandSourceStack> context) {
+		CommandSourceStack source = context.getSource();
+
+		header(source, "SQ Bot —— 仓库拾取假人（所有假人都用 Carpet 的 /player 指令召唤）");
+
+		section(source, "【取货任务】");
+		entry(source, "/sq fetch <物品> <数量>", "发起拾取任务，物品可写 totem_of_undying 或 minecraft:totem_of_undying");
+		entry(source, "/sq stop", "终止自己的拾取任务，不用填名字");
+		entry(source, "/sq stop <玩家名>", "[管理员] 终止指定玩家的任务");
+		entry(source, "/sq stop all", "[管理员] 终止全部玩家的任务");
+
+		section(source, "【专属拾取假人】");
+		entry(source, "/sq add <假人名字>", "只绑定不召唤：之后自己的任务都由这个假人执行，不在线时任务开始会自动用 /player 召唤");
+		entry(source, "/sq add <假人名字> <玩家名>", "[管理员] 代某个玩家绑定专属拾取假人");
+
+		section(source, "【仓库区域】");
+		entry(source, "/sq qx <x y z> <x1 y1 z1> <注释>", "[管理员] 圈选拾取区域，两端点坐标都包含，立即写入配置文件");
+		entry(source, "/sq list", "查看已圈选的区域（序号、对角坐标、注释）");
+		entry(source, "/sq delregion <序号>", "[管理员] 删除指定序号的区域，后面的序号自动前移");
+
+		section(source, "【常驻拾取假人】");
+		entry(source, "/sq spawn [名字] [坐标]", "[管理员] 用 Carpet 召唤/重召常驻拾取假人，缺省名字 sqbot、缺省坐标执行者脚下");
+		entry(source, "/sq despawn [名字]", "[管理员] 让指定常驻拾取假人下线，缺省 sqbot");
+
+		section(source, "【调试】");
+		entry(source, "/sq debug <物品> <数量>", "[管理员] 用控制台身份跑一次任务，不进游戏也能测仓库");
+		entry(source, "/sq help", "显示这份帮助");
+
+		section(source, "【说明】");
+		entry(source, "取货流程", "拾取假人走到箱子旁→播放原版开盖动画→服务端读容器→物品进自己背包");
+		entry(source, "出货假人", "自动召唤 bot1、bot2……，一个装满就下线换下一个，最后一个在「拾取完毕」后 3 秒下线");
+		entry(source, "取货方式", "模组只把货放进假人背包，玩家自己右键假人取（需服务端装 GCA）");
+		return 1;
+	}
+
+	private static void header(CommandSourceStack source, String text) {
+		Component line = Component.literal(text).withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD);
+		source.sendSuccess(() -> line, false);
+	}
+
+	private static void section(CommandSourceStack source, String text) {
+		Component line = Component.literal(text).withStyle(ChatFormatting.AQUA);
+		source.sendSuccess(() -> line, false);
+	}
+
+	private static void entry(CommandSourceStack source, String usage, String note) {
+		Component line = Component.literal("  " + usage).withStyle(ChatFormatting.YELLOW)
+				.append(Component.literal("  " + note).withStyle(ChatFormatting.GRAY));
+		source.sendSuccess(() -> line, false);
+	}
 
 	private static int fetch(com.mojang.brigadier.context.CommandContext<CommandSourceStack> context)
 			throws com.mojang.brigadier.exceptions.CommandSyntaxException {
