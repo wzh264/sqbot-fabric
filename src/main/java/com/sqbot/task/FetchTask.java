@@ -62,6 +62,8 @@ public final class FetchTask {
 	private static final int MAX_CHUNKS_TO_LOAD = 1024;
 	/** 每 tick 最多往出货假人身上搬几格。 */
 	private static final int TRANSFER_SLOTS_PER_TICK = 4;
+	/** 自动换出货假人名字时最多试到 bot 多少号（bot1…bot20）。 */
+	private static final int MAX_CARGO_NAMES = 20;
 
 	private final String cargoBase = "bot";
 	/** 取货固定由常驻拾取假人 sqbot 完成。 */
@@ -365,7 +367,12 @@ public final class FetchTask {
 		}
 		FakePlayers.request(server, level, candidate, spawn);
 		SqBotMod.LOGGER.info("已请求召唤出货假人 {}，位置 {}", candidate, spawn);
-		message(requesterName + " 已取出 " + gotTotal + " 个 " + itemLabel + "，现在召唤出货假人【" + candidate + "】来收货");
+		if (gotTotal <= 0) {
+			message(requesterName + " 先召唤出货假人【" + candidate + "】，把拾取假人背包里的东西倒出来");
+		} else {
+			message(requesterName + " 已取出 " + gotTotal + " 个 " + itemLabel + "，现在召唤出货假人【" + candidate
+					+ "】来收货");
+		}
 		return true;
 	}
 
@@ -434,11 +441,21 @@ public final class FetchTask {
 			cargoWait = 0;
 			boolean bound = cargoName != null && cargoName.equalsIgnoreCase(boundCargo);
 			if (!bound && !FakePlayers.mainEmpty(fake)) {
-				// Carpet 假人同名时会把旧存档（旧背包）加载回来，说明这个名字被占用过
+				// Carpet 假人同名时会把旧存档（旧背包）加载回来，说明这个名字还存着别人的货：
+				// 不动它的东西，直接换下一个名字（bot2、bot3……），不要因此把整个任务判死
 				FakePlayers.logout(server, fake);
-				fail("生成出货假人【" + cargoName + "】失败，存在重名假人，任务终止");
+				SqBotMod.LOGGER.warn("[sq] 出货假人名字 {} 里还存着旧货，自动改用下一个名字", cargoName);
+				message(requesterName + " 出货假人【" + cargoName + "】里还有旧货，换个名字继续装");
+				if (botSeq >= MAX_CARGO_NAMES) {
+					fail("连续 " + MAX_CARGO_NAMES + " 个出货假人名字都存着旧货，任务终止");
+					return;
+				}
+				botSeq++;
+				cargoName = null;
+				requestCargo();
 				return;
 			}
+			message(requesterName + " 出货假人【" + cargoName + "】已上线，开始收货");
 			SqBotMod.LOGGER.info("出货假人 {} 已上线", cargoName);
 		}
 
@@ -540,8 +557,21 @@ public final class FetchTask {
 			return;
 		}
 		if (result.taken <= 0) {
-			// 拾取假人背包塞不下了：先腾给出货假人，下一 tick 从同一格继续
+			if (!result.blocked) {
+				// 这一格是空的或者是别的物品：正常跳过，下一 tick 继续，别误判成"背包塞不下"
+				return;
+			}
+			// 真的塞不进去了：先把散件装盒，再看看背包里是不是有上次任务的东西挡着
 			packIntoBoxes(picker);
+			if (picker.isEmpty()) {
+				fail("拾取假人【" + pickerName + "】背包已满，装不进 " + itemLabel + "，任务终止");
+				return;
+			}
+			if (ItemStacks.countWithShulkers(picker.inventory(), item) <= 0) {
+				// 背包里全是别的杂物，整包倒给出货假人再继续
+				flushLeftovers = true;
+				message(requesterName + " 拾取假人背包里没有空位，先把背包里的东西倒给出货假人再继续");
+			}
 			pendingTransfer = true;
 		}
 	}

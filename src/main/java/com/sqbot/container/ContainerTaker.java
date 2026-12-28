@@ -36,6 +36,8 @@ public final class ContainerTaker {
 		public boolean stillHasTarget;
 		/** 下一 tick 从哪个槽位继续。 */
 		public int nextSlot;
+		/** true 表示背包塞不下、这一格没搬完（需要先倒货，而不是"这格没东西"）。 */
+		public boolean blocked;
 		/** true 表示这个容器已经处理完（取够了或槽位扫完）。 */
 		public boolean finished = true;
 	}
@@ -188,6 +190,7 @@ public final class ContainerTaker {
 
 		container.setChanged();
 		result.nextSlot = slot;
+		result.blocked = blocked;
 		result.finished = remaining <= 0 || slot >= size;
 		result.stillHasTarget = ItemStacks.countWithShulkers(container, item) > 0;
 		return result;
