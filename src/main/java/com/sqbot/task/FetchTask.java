@@ -193,7 +193,8 @@ public final class FetchTask {
 			pickerWait = 60;
 		}
 
-		requestCargo();
+		// 出货假人不在这里召唤：等 sqbot 真的把物品取到手、需要往外倒的时候再召唤，
+		// 免得一开始就跟着一起跑到箱子旁边（玩家反馈：应该先取货再召唤出货假人）。
 		if (flushLeftovers) {
 			pendingTransfer = true;
 		}
@@ -313,6 +314,7 @@ public final class FetchTask {
 		}
 		FakePlayers.request(server, level, candidate, spawn);
 		SqBotMod.LOGGER.info("已请求召唤出货假人 {}，位置 {}", candidate, spawn);
+		message(requesterName + " 已取出 " + gotTotal + " 个 " + itemLabel + "，现在召唤出货假人【" + candidate + "】来收货");
 		return true;
 	}
 
