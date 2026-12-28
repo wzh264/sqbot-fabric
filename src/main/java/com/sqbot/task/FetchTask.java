@@ -188,7 +188,7 @@ public final class FetchTask {
 			if (!BotRegistry.isPending(pickerName)) {
 				BotRegistry.request(pickerName, level, pickerSpawnPoint(),
 						server.getPlayerList().getPlayer(requesterId));
-				message("@" + requesterName + " 拾取假人【" + pickerName + "】不在线，正在用 Carpet 召唤它");
+				message(requesterName + " 拾取假人【" + pickerName + "】不在线，正在用 Carpet 召唤它");
 			}
 			pickerWait = 60;
 		}
@@ -365,7 +365,7 @@ public final class FetchTask {
 				pendingTransfer = true;
 				SqBotMod.LOGGER.warn("[sq] {} 背包里有上次任务残留的物品，先塞给出货假人", pickerName);
 			}
-			message("@" + requesterName + " 拾取假人【" + pickerName + "】已上线，开始取货");
+			message(requesterName + " 拾取假人【" + pickerName + "】已上线，开始取货");
 		}
 
 		if (cargoWait > 0) {
@@ -666,20 +666,20 @@ public final class FetchTask {
 		SqBotMod.LOGGER.info("[sq] 任务完成：{} 需求 {} 个，实际取得 {} 个，出货假人 {} 占用 {} 格，用时 {} 秒",
 				itemLabel, needTotal, gotTotal, cargoName, cargoSlots, seconds);
 
-		message("@" + requesterName + " 拾取完毕" + (cargoName == null ? "" : "，货在【" + cargoName + "】背包里"));
+		message(requesterName + " 拾取完毕" + (cargoName == null ? "" : "，货在【" + cargoName + "】背包里"));
 		phase = Phase.FINISHING;
 		finishTicks = 60;
 	}
 
 	private void fail(String reason) {
-		message("@" + requesterName + " " + reason);
+		message(requesterName + " " + reason);
 		cleanup();
 	}
 
 	public void cancel(String reason) {
 		this.cancelled = true;
 		if (reason != null && !reason.isBlank()) {
-			message("@" + requesterName + " " + reason);
+			message(requesterName + " " + reason);
 		}
 	}
 
