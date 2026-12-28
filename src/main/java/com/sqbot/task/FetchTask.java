@@ -10,6 +10,7 @@ import com.sqbot.SqBotMod;
 import com.sqbot.bot.Bot;
 import com.sqbot.bot.BotRegistry;
 import com.sqbot.bot.FakePlayers;
+import com.sqbot.bot.WalkPath;
 import com.sqbot.config.BindingStore;
 import com.sqbot.container.ContainerScanner;
 import com.sqbot.container.ContainerTaker;
@@ -94,6 +95,8 @@ public final class FetchTask {
 	private Phase phase = Phase.TRAVEL;
 	private int waitTicks;
 	private int finishTicks = -1;
+	/** 因为周围没有可站的位置 / 走不到而跳过的箱子数。 */
+	private int skippedBoxes;
 	private boolean done;
 	private boolean cancelled;
 
@@ -151,20 +154,32 @@ public final class FetchTask {
 
 	/**
 	 * 拾取假人的召唤位置：玩家就在仓库附近时直接召唤在玩家脚下（能看见它走过去），
-	 * 玩家离得太远就召唤在第一个箱子旁边，免得走一大段路。
+	 * 玩家离得太远就召唤在第一个有合格站位的箱子旁边，免得走一大段路；
+	 * 不会把假人直接塞进箱子方块里。
 	 */
 	private Vec3 pickerSpawnPoint() {
-		if (boxes.isEmpty()) {
-			return Vec3.atCenterOf(BlockPos.ZERO.above(64));
-		}
-		BlockPos stand = Bot.standPointNear(level, boxes.get(0));
-		Vec3 nearBox = new Vec3(stand.getX() + 0.5D, stand.getY(), stand.getZ() + 0.5D);
 		ServerPlayer requester = server.getPlayerList().getPlayer(requesterId);
+		Vec3 nearBox = null;
+		for (BlockPos box : boxes) {
+			List<BlockPos> candidates = Bot.standCandidatesNear(level, box, Vec3.atCenterOf(box));
+			if (!candidates.isEmpty()) {
+				BlockPos stand = candidates.get(0);
+				nearBox = new Vec3(stand.getX() + 0.5D, stand.getY(), stand.getZ() + 0.5D);
+				break;
+			}
+		}
 		if (requester != null && requester.level() == level
-				&& requester.position().distanceToSqr(nearBox) <= 64.0D * 64.0D) {
+				&& (nearBox == null || requester.position().distanceToSqr(nearBox) <= 64.0D * 64.0D)) {
 			return requester.position();
 		}
-		return nearBox;
+		if (nearBox != null) {
+			return nearBox;
+		}
+		if (requester != null && requester.level() == level) {
+			return requester.position();
+		}
+		return boxes.isEmpty() ? Vec3.atCenterOf(BlockPos.ZERO.above(64))
+				: Vec3.atBottomCenterOf(boxes.get(0)).add(0.0D, 1.0D, 0.0D);
 	}
 
 	// ------------------------------------------------------------------
@@ -189,6 +204,13 @@ public final class FetchTask {
 			return;
 		}
 
+		// 所有箱子都找不到能站人的位置（四周被围死、箱子上方也是方块等）：直接说明原因，
+		// 不再把假人硬塞进/塞到箱子上（旧版会退回到 box.above() 并瞬移过去）。
+		if (!anyStandCandidate()) {
+			fail("区域内找到 " + boxes.size() + " 个目标容器，但它们周围没有能站人的位置（被方块/其它箱子围死），任务终止");
+			return;
+		}
+
 		Bot picker = picker();
 		if (picker != null) {
 			if (!picker.isEmpty()) {
@@ -209,6 +231,15 @@ public final class FetchTask {
 		if (flushLeftovers) {
 			pendingTransfer = true;
 		}
+	}
+
+	private boolean anyStandCandidate() {
+		for (BlockPos box : boxes) {
+			if (!Bot.standCandidatesNear(level, box, Vec3.atCenterOf(box)).isEmpty()) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	/**
@@ -561,11 +592,38 @@ public final class FetchTask {
 
 		switch (phase) {
 			case TRAVEL -> {
-				if (picker.moveTarget() == null || !box.equals(picker.currentBox())) {
-					picker.setMoveTarget(Bot.standPointNear(level, box, picker.position()));
+				if (box.equals(picker.currentBox())) {
+					if (picker.moveFailed()) {
+						// 真的走不过去（被挡死/路线走不通）：不瞬移，跳过这个箱子看下一个
+						SqBotMod.LOGGER.warn("[sq] 拾取假人 {} 走不到箱子 {}，跳过", pickerName, box.toShortString());
+						skippedBoxes++;
+						picker.stopMoving();
+						picker.setCurrentBox(null);
+						cursor++;
+						if (cursor >= boxes.size()) {
+							fail("区域内剩余的箱子都走不到（被挡住或没有可站的位置），实际取得 " + gotTotal + " 个 " + itemLabel);
+						}
+						return;
+					}
+				} else {
+					picker.stopMoving();
 					picker.setCurrentBox(box);
-					SqBotMod.LOGGER.info("[sq] 拾取假人 {} 前往第 {}/{} 个箱子 {}", pickerName, cursor + 1,
-							boxes.size(), box.toShortString());
+					BlockPos stand = chooseReachableStand(picker, box);
+					if (stand == null) {
+						// 这个箱子旁边没有能站的位置，或站位都走不到：跳过它，接着找下一个箱子
+						SqBotMod.LOGGER.warn("[sq] 拾取假人 {} 无法到达箱子 {}（没有可站且可达的位置），跳过", pickerName,
+								box.toShortString());
+						skippedBoxes++;
+						picker.setCurrentBox(null);
+						cursor++;
+						if (cursor >= boxes.size()) {
+							fail("区域内剩余的箱子都走不到（被挡住或没有可站的位置），实际取得 " + gotTotal + " 个 " + itemLabel);
+						}
+						return;
+					}
+					picker.setMoveTarget(stand);
+					SqBotMod.LOGGER.info("[sq] 拾取假人 {} 前往第 {}/{} 个箱子 {}，站位 {}", pickerName, cursor + 1,
+							boxes.size(), box.toShortString(), stand.toShortString());
 				}
 				if (picker.arrived()) {
 					picker.faceTowards(Vec3.atCenterOf(box));
@@ -581,6 +639,21 @@ public final class FetchTask {
 			default -> {
 			}
 		}
+	}
+
+	/**
+	 * 在箱子旁边挑「第一个从假人当前位置真的走得到」的合格站位。
+	 * 找不到就返回 {@code null}（这个箱子跳过），绝不返回站不进去的格子。
+	 */
+	private BlockPos chooseReachableStand(Bot picker, BlockPos box) {
+		List<BlockPos> candidates = Bot.standCandidatesNear(level, box, picker.position());
+		BlockPos start = picker.player().blockPosition();
+		for (BlockPos candidate : candidates) {
+			if (WalkPath.find(level, start, candidate, WalkPath.DEFAULT_MAX_NODES) != null) {
+				return candidate;
+			}
+		}
+		return null;
 	}
 
 	/**
@@ -912,7 +985,9 @@ public final class FetchTask {
 		if (packMode && packedItems > 0) {
 			packNote = "，其中 " + packedItems + " 个装进了 " + packedBoxes + " 个潜影盒";
 		}
-		message(requesterName + " 拾取完毕" + (cargoName == null ? "" : "，货在【" + cargoName + "】背包里") + packNote);
+		String skipNote = skippedBoxes > 0 ? "，中途跳过了 " + skippedBoxes + " 个走不到的箱子" : "";
+		message(requesterName + " 拾取完毕" + (cargoName == null ? "" : "，货在【" + cargoName + "】背包里") + packNote
+				+ skipNote);
 		phase = Phase.FINISHING;
 		finishTicks = 60;
 	}

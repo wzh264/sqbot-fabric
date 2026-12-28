@@ -1,6 +1,7 @@
 package com.sqbot.bot;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 
 import com.sqbot.item.ItemStacks;
@@ -36,8 +37,12 @@ public final class Bot {
 	private static final double JUMP_VELOCITY = 0.42D;
 	private static final double MAX_FALL_SPEED = 1.6D;
 	private static final double ARRIVE_DISTANCE = 0.45D;
-	private static final int STUCK_LIMIT = 40;
-	private static final int MAX_REPLANS = 3;
+	/** 连续这么多 tick 没有离当前路点更近，就认为被挡住了，重新找路。 */
+	private static final int NO_PROGRESS_LIMIT = 30;
+	/** 同一个目标最多重新找路几次，超过就放弃这个目标（由任务跳过这个箱子），绝不瞬移。 */
+	private static final int MAX_REPLANS = 4;
+	/** 离路点近了这么多才算“有进展”（格）。 */
+	private static final double PROGRESS_EPSILON_SQR = 0.02D * 0.02D;
 	/** 盖子开着没人管的兜底时间（20 秒），正常流程由任务显式 closeContainer 关。 */
 	private static final int OPEN_SAFETY_TICKS = 400;
 
@@ -50,7 +55,10 @@ public final class Bot {
 
 	private BlockPos moveTarget;
 	private boolean arrived;
-	private int stuckTicks;
+	private boolean moveFailed;
+	private int noProgressTicks;
+	/** 本次寻路开始后，离当前路点最近到过多少（距离平方），用来判断有没有真的在往前走。 */
+	private double bestWaypointDistSq = Double.MAX_VALUE;
 	private int replans;
 	private List<BlockPos> path = new ArrayList<>();
 	private boolean pathPlanned;
@@ -107,7 +115,9 @@ public final class Bot {
 	public void setMoveTarget(BlockPos pos) {
 		this.moveTarget = pos;
 		this.arrived = false;
-		this.stuckTicks = 0;
+		this.moveFailed = pos == null;
+		this.noProgressTicks = 0;
+		this.bestWaypointDistSq = Double.MAX_VALUE;
 		this.replans = 0;
 		this.path = new ArrayList<>();
 		this.pathPlanned = false;
@@ -116,6 +126,14 @@ public final class Bot {
 
 	public boolean arrived() {
 		return arrived;
+	}
+
+	/**
+	 * 是否已经放弃前往当前目标（被挡死 / 没有可走的路线）。
+	 * 失败时假人停在原地，绝不瞬移；由任务决定跳过这个箱子还是终止。
+	 */
+	public boolean moveFailed() {
+		return moveFailed;
 	}
 
 	public BlockPos moveTarget() {
@@ -133,7 +151,10 @@ public final class Bot {
 	public void stopMoving() {
 		this.moveTarget = null;
 		this.arrived = false;
-		this.stuckTicks = 0;
+		this.moveFailed = false;
+		this.noProgressTicks = 0;
+		this.bestWaypointDistSq = Double.MAX_VALUE;
+		this.replans = 0;
 		this.path = new ArrayList<>();
 		this.pathPlanned = false;
 		this.verticalVelocity = 0.0D;
@@ -157,36 +178,67 @@ public final class Bot {
 
 	/**
 	 * 每 tick 走一小步：沿着 A* 找出来的路线，一步一个格子地走，遇台阶跳，遇坑掉，撞墙不穿过去。
+	 *
+	 * <p>被挡住时只重新找路，连续找 4 次都过不去就标记 {@link #moveFailed()} 放弃这个目标，
+	 * <b>不会</b>再把假人 setPos 到目标点上（旧版会瞬移进箱子/箱子上面）。</p>
 	 */
 	private void moveOneTick() {
-		if (moveTarget == null || arrived || !isAlive()) {
+		if (moveTarget == null || arrived || moveFailed || !isAlive()) {
 			return;
 		}
 		ServerLevel level = level();
-		if (!pathPlanned) {
-			planPath(level);
+		if (!pathPlanned && !planPath(level)) {
+			failMove("找不到可走的路线");
+			return;
 		}
 
 		Vec3 feet = position();
 		// 到了当前路点就换下一个
+		boolean advanced = false;
 		while (!path.isEmpty()) {
 			BlockPos waypoint = path.get(0);
 			double dx = waypoint.getX() + 0.5D - feet.x;
 			double dz = waypoint.getZ() + 0.5D - feet.z;
 			double flat = Math.sqrt(dx * dx + dz * dz);
-			if (flat <= ARRIVE_DISTANCE && Math.abs(waypoint.getY() - feet.y) <= 0.75D) {
+			// 地面可能是地毯/半砖这类矮一截的方块：假人脚高会比格子 y 低（最多约 1 格），
+			// 所以只要水平进了格子就换下一个路点；但往下的路点要等掉到离它 0.75 格以内再换，
+			// 不能在还站在上层边缘时就急着切到下层路点。
+			if (flat <= ARRIVE_DISTANCE && waypoint.getY() >= feet.y - 0.75D) {
 				path.remove(0);
+				advanced = true;
 				continue;
 			}
 			break;
 		}
+		if (advanced) {
+			bestWaypointDistSq = Double.MAX_VALUE;
+			noProgressTicks = 0;
+		}
 
 		if (path.isEmpty()) {
-			Vec3 goal = new Vec3(moveTarget.getX() + 0.5D, moveTarget.getY(), moveTarget.getZ() + 0.5D);
-			if (position().distanceTo(goal) <= 1.05D) {
-				verticalVelocity = grounded() ? 0.0D : Math.max(verticalVelocity - GRAVITY_PER_TICK, -MAX_FALL_SPEED);
-				arrived = true;
+			double toCenterX = feet.x - (moveTarget.getX() + 0.5D);
+			double toCenterZ = feet.z - (moveTarget.getZ() + 0.5D);
+			double dy = feet.y - moveTarget.getY();
+			// 地面可能是半砖/地毯这类矮一截的方块：假人站在上面时脚高会低于格子的 y（最多低 1 格），
+			// 这里放宽下限；但站在“下面一层整格地板”上（dy <= -1）不算到达。
+			boolean inTargetColumn = toCenterX * toCenterX + toCenterZ * toCenterZ <= 0.55D * 0.55D && dy >= -1.0D;
+			if (inTargetColumn) {
+				if (grounded() && dy <= 0.3D) {
+					// 真的站到目标格上了
+					verticalVelocity = 0.0D;
+					arrived = true;
+					noProgressTicks = 0;
+					return;
+				}
+				// 还在目标格上方（刚跳上台阶/刚走完台阶）：让它自然落地，不算卡住、不重新找路
+				verticalVelocity = grounded() ? 0.0D
+						: Math.max(verticalVelocity - GRAVITY_PER_TICK, -MAX_FALL_SPEED);
+				player.move(MoverType.SELF, new Vec3(0.0D, verticalVelocity, 0.0D));
+				player.fallDistance = 0.0D;
+				syncChunk();
+				return;
 			}
+			replanOrFail(level, "路走完了却没到目标格");
 			return;
 		}
 
@@ -194,7 +246,8 @@ public final class Bot {
 		double dx = waypoint.getX() + 0.5D - feet.x;
 		double dz = waypoint.getZ() + 0.5D - feet.z;
 		double flat = Math.sqrt(dx * dx + dz * dz);
-		boolean wantJump = waypoint.getY() > feet.y + 0.25D;
+		// 真正上一格台阶才跳；站在地毯/半砖上走路时，脚下的实际高度本来就比格子 y 低，不该每步都跳
+		boolean wantJump = waypoint.getY() > feet.y + 0.99D;
 
 		if (grounded()) {
 			verticalVelocity = wantJump ? JUMP_VELOCITY : 0.0D;
@@ -214,41 +267,50 @@ public final class Bot {
 			setRotation((float) Math.toDegrees(Math.atan2(-moveX, moveZ)));
 		}
 
-		// 掉出路线太远（走到空洞里、掉崖、掉虚空）：重新找路；实在找不到就把人拉回目标旁，免得一直往下掉
+		// 掉出路线太远（走到空洞里、掉崖、掉虚空）：重新找路；找不到就放弃这个目标，绝不再瞬移
 		if (position().y < waypoint.getY() - 6.0D) {
-			replans++;
-			if (replans > MAX_REPLANS) {
-				applyPos(new Vec3(moveTarget.getX() + 0.5D, moveTarget.getY(), moveTarget.getZ() + 0.5D));
-				arrived = true;
-			} else {
-				pathPlanned = false;
-			}
+			replanOrFail(level, "偏离路线（掉得太深）");
 			return;
 		}
 
-		boolean blocked = player.horizontalCollision && flat > 1.0E-4D;
 		if (DEBUG_MOVE && (debugTicks++ % 20) == 0) {
-			com.sqbot.SqBotMod.LOGGER.info("[sq] move wp=" + waypoint + " feet=" + position() + " onGround="
-					+ player.onGround() + " vy=" + verticalVelocity + " wantJump=" + wantJump + " pathLeft="
-					+ path.size() + " blocked=" + blocked);
+			com.sqbot.SqBotMod.LOGGER.info("[sq] move wp={} feet={} onGround={} vy={} wantJump={} pathLeft={} touched={}",
+					waypoint, position(), player.onGround(), verticalVelocity, wantJump, path.size(),
+					player.horizontalCollision);
 		}
-		if (blocked) {
-			stuckTicks++;
-			if (stuckTicks >= STUCK_LIMIT) {
-				stuckTicks = 0;
-				replans++;
-				if (replans > MAX_REPLANS) {
-					// 实在过不去（门锁了、被围死）：兜底直接落到目标点
-					applyPos(new Vec3(moveTarget.getX() + 0.5D, moveTarget.getY(), moveTarget.getZ() + 0.5D));
-					arrived = true;
-					path.clear();
-					return;
-				}
-				planPath(level);
-			}
-		} else {
-			stuckTicks = 0;
+
+		// 用「有没有离当前路点更近」判断卡住：跳台阶时高度在变、会尽量靠近路点，不会被误判；
+		// 被墙/箱子挡死或原地跳不上去时，离路点不再变近，累计到上限就重新找路。
+		double remaining = position().distanceToSqr(Vec3.atBottomCenterOf(waypoint));
+		if (remaining < bestWaypointDistSq - PROGRESS_EPSILON_SQR) {
+			bestWaypointDistSq = remaining;
+			noProgressTicks = 0;
+		} else if (++noProgressTicks >= NO_PROGRESS_LIMIT) {
+			noProgressTicks = 0;
+			replanOrFail(level, "被挡住，走不过去");
 		}
+	}
+
+	/**
+	 * 重新找一条路；已经连续失败太多次就直接放弃这个目标（让任务换下一个箱子），不瞬移。
+	 */
+	private void replanOrFail(ServerLevel level, String reason) {
+		replans++;
+		if (replans > MAX_REPLANS || !planPath(level)) {
+			failMove(reason);
+		}
+	}
+
+	private void failMove(String reason) {
+		moveFailed = true;
+		arrived = false;
+		path.clear();
+		pathPlanned = true;
+		noProgressTicks = 0;
+		bestWaypointDistSq = Double.MAX_VALUE;
+		verticalVelocity = 0.0D;
+		com.sqbot.SqBotMod.LOGGER.info("[sq] {} 放弃前往 {}：{}", name(),
+				moveTarget == null ? "?" : moveTarget.toShortString(), reason);
 	}
 
 	/**
@@ -261,29 +323,22 @@ public final class Bot {
 		return !level.getBlockState(below).getCollisionShape(level, below).isEmpty();
 	}
 
-	private void planPath(ServerLevel level) {		pathPlanned = true;
+	private boolean planPath(ServerLevel level) {
+		pathPlanned = true;
+		bestWaypointDistSq = Double.MAX_VALUE;
+		noProgressTicks = 0;
 		if (moveTarget == null) {
 			path = new ArrayList<>();
-			return;
+			return false;
 		}
 		List<BlockPos> found = WalkPath.find(level, player.blockPosition(), moveTarget, WalkPath.DEFAULT_MAX_NODES);
-		if (found == null || found.isEmpty()) {
-			// 找不到路就退化成「直奔目标」，撞墙后由 replan 逻辑兜底
+		if (found == null) {
+			// 找不到路就标记失败，由任务决定跳过这个箱子；不再退化成“直奔目标、撞墙后瞬移”
 			path = new ArrayList<>();
-			path.add(moveTarget);
-			return;
+			return false;
 		}
 		path = new ArrayList<>(found);
-	}
-
-	/**
-	 * 直接把假人挪到目标位置。走的是玩家实体，位置变化会被客户端追踪同步。
-	 */
-	private void applyPos(Vec3 pos) {
-		player.setPos(pos.x, pos.y, pos.z);
-		player.setDeltaMovement(Vec3.ZERO);
-		player.fallDistance = 0.0D;
-		syncChunk();
+		return true;
 	}
 
 	private void syncChunk() {
@@ -318,67 +373,64 @@ public final class Bot {
 	}
 
 	/**
-	 * 箱子旁边找一个能站的位置，从 {@code from} 最近的开始挑。
+	 * 箱子旁边所有「真的站得进去、眼睛也看得见箱子」的候选站位，按优先级排好：
+	 * 同一层的四个相邻格 → 下一层的四个相邻格（站在下方抬头取）→ 上一层的四个相邻格（站在上方取）
+	 * → 再往下的 2~5 格（整面箱子墙时沿着旁边往下找地面）。同一优先级里离 {@code from} 近的在前。
 	 *
-	 * <p>优先级：同一层的四个水平相邻格 → 下一层的四个相邻格（箱子在地板/半砖上时，站在下方抬头取）
-	 * → 上一层的四个相邻格（站在箱子顶上往下取）。**绝不**返回站不进去的格子
-	 * （旧版找不到位置时会退回 {@code box.above()}，那个格子本身可能是箱子，假人就被硬推进方块里）。
+	 * <p>找不到就返回空列表——<b>不会</b>再退回 {@code box.above()} 这种可能是箱子本身/
+	 * 方块内部的格子（旧版会因此把假人塞进箱子里）。</p>
 	 */
-	public static BlockPos standPointNear(ServerLevel level, BlockPos box, Vec3 from) {
-		BlockPos best = null;
-		double bestScore = Double.MAX_VALUE;
-		for (int level_ = 0; level_ <= 2; level_++) {
+	public static List<BlockPos> standCandidatesNear(ServerLevel level, BlockPos box, Vec3 from) {
+		List<BlockPos> result = new ArrayList<>();
+		for (int tier = 0; tier <= 2; tier++) {
+			List<BlockPos> sameTier = new ArrayList<>();
 			for (Direction direction : Direction.Plane.HORIZONTAL) {
 				BlockPos candidate = box.relative(direction);
-				if (level_ == 1) {
+				if (tier == 1) {
 					candidate = candidate.below();
-				} else if (level_ == 2) {
+				} else if (tier == 2) {
 					candidate = candidate.above();
 				}
-				if (!canStandAt(level, candidate)) {
-					continue;
-				}
-				if (!eyesCanSee(level, candidate, box)) {
-					continue;
-				}
-				double distance = from.distanceToSqr(Vec3.atBottomCenterOf(candidate));
-				// 同层最优先，其次下层（抬头取），最后上层
-				double score = distance + level_ * 8.0D;
-				if (score < bestScore) {
-					bestScore = score;
-					best = candidate;
+				if (isValidStand(level, candidate, box)) {
+					sameTier.add(candidate);
 				}
 			}
-			if (best != null) {
-				break;
-			}
-		}
-		if (best != null) {
-			return best;
+			sameTier.sort(Comparator.comparingDouble(c -> from.distanceToSqr(Vec3.atBottomCenterOf(c))));
+			result.addAll(sameTier);
 		}
 		// 四周在箱子那一层、上一层、下一层都站不住（比如整面 5 层高的箱子墙）：
 		// 沿着箱子旁边往下找，直到找到真正能站的地面，站在那儿抬头取
 		for (int down = 2; down <= 5; down++) {
+			List<BlockPos> sameTier = new ArrayList<>();
 			for (Direction direction : Direction.Plane.HORIZONTAL) {
 				BlockPos candidate = box.relative(direction).below(down);
-				if (!canStandAt(level, candidate) || !eyesCanSee(level, candidate, box)) {
-					continue;
-				}
-				double score = from.distanceToSqr(Vec3.atBottomCenterOf(candidate));
-				if (score < bestScore) {
-					bestScore = score;
-					best = candidate;
+				if (isValidStand(level, candidate, box)) {
+					sameTier.add(candidate);
 				}
 			}
-			if (best != null) {
-				return best;
-			}
+			sameTier.sort(Comparator.comparingDouble(c -> from.distanceToSqr(Vec3.atBottomCenterOf(c))));
+			result.addAll(sameTier);
 		}
-		return box.above();
+		return result;
+	}
+
+	/** 最合适的站位；一个合格的都没有就返回 {@code null}（由任务跳过这个箱子）。 */
+	public static BlockPos standPointNear(ServerLevel level, BlockPos box, Vec3 from) {
+		List<BlockPos> candidates = standCandidatesNear(level, box, from);
+		return candidates.isEmpty() ? null : candidates.get(0);
 	}
 
 	public static BlockPos standPointNear(ServerLevel level, BlockPos box) {
 		return standPointNear(level, box, Vec3.atCenterOf(box));
+	}
+
+	/** 站得住、看得见箱子、区块已加载，才算是能开这个箱子的站位。 */
+	private static boolean isValidStand(ServerLevel level, BlockPos stand, BlockPos box) {
+		if (stand.equals(box) || !level.isLoaded(box)) {
+			return false;
+		}
+		// 与寻路使用同一套「能站人」标准：脚下实心、脚/头两格都没有碰撞
+		return WalkPath.canStand(level, stand) && eyesCanSee(level, stand, box);
 	}
 
 	/** 站位的眼睛到箱子的直线上没有被别的实心方块挡住。 */
@@ -402,17 +454,6 @@ public final class Bot {
 
 	/** 玩家眼睛高度（原版 Player 的站立眼高）。 */
 	private static final double PLAYER_EYE_HEIGHT = 1.62D;
-
-	private static boolean canStandAt(ServerLevel level, BlockPos pos) {
-		BlockState below = level.getBlockState(pos.below());
-		if (below.getCollisionShape(level, pos.below()).isEmpty()) {
-			return false;
-		}
-		if (!level.getBlockState(pos).getCollisionShape(level, pos).isEmpty()) {
-			return false;
-		}
-		return level.getBlockState(pos.above()).getCollisionShape(level, pos.above()).isEmpty();
-	}
 
 	// ------------------------------------------------------------------
 	// 开箱观感
@@ -573,7 +614,3 @@ public final class Bot {
 		}
 	}
 }
-
-
-
-
