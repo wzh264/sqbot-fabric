@@ -67,6 +67,8 @@ public final class FetchTask {
 	private static final int TRANSFER_SLOTS_PER_TICK = 4;
 	/** 出货假人名字最多尝试 20 个：bot1…bot20，或绑定名 sf、sf1…sf19。 */
 	private static final int MAX_CARGO_NAMES = 20;
+	/** 出货假人必须离 sqbot 在这个距离内才允许移交物品（格）。 */
+	private static final double CARGO_NEAR_DISTANCE = 5.0D;
 	private final String cargoBase = "bot";
 	/** 取货固定由常驻拾取假人 sqbot 完成。 */
 	private final String pickerName = BotRegistry.SQBOT;
@@ -243,11 +245,8 @@ public final class FetchTask {
 			pickerWait = 60;
 		}
 
-		// 出货假人不在这里召唤：等 sqbot 真的把物品取到手、需要往外倒的时候再召唤，
-		// 免得一开始就跟着一起跑到箱子旁边（玩家反馈：应该先取货再召唤出货假人）。
-		if (flushLeftovers) {
-			pendingTransfer = true;
-		}
+		// 出货假人不在这里召唤：残留物品也先留在 sqbot 背包里，等这次真正取到物品、
+		// 需要往外倒的时候再和刚取到的货一起移交（1.2.36 起不再在任务开始时空背包召唤出货假人）。
 	}
 
 	private boolean anyStandCandidate() {
@@ -566,7 +565,6 @@ public final class FetchTask {
 			}
 			if (!picker.isEmpty()) {
 				flushLeftovers = true;
-				pendingTransfer = true;
 				SqBotMod.LOGGER.warn("[sq] {} 背包里有上次任务残留的物品，先塞给出货假人", pickerName);
 			}
 			message(requesterName + " 拾取假人【" + pickerName + "】已上线，开始取货");
@@ -998,6 +996,10 @@ public final class FetchTask {
 	 */
 	private boolean transferToCargo(Bot picker) {
 		Container source = picker.inventory();
+		if (!hasCargoPayload(picker, source)) {
+			// 只有 sqbot 真正有物品可移交（从箱子里取到的东西，或倒残留时背包里的东西）才需要出货假人
+			return true;
+		}
 		ServerPlayer cargo = currentCargo();
 		if (cargo == null) {
 			if (cargoName == null) {
@@ -1012,6 +1014,12 @@ public final class FetchTask {
 			cargoName = null;
 			cargoSeq++;
 			requestCargo();
+			return false;
+		}
+		if (cargo.position().distanceToSqr(picker.position()) > CARGO_NEAR_DISTANCE * CARGO_NEAR_DISTANCE) {
+			// 不能超远距离配货：把模组自己召唤的这只出货假人用同一名字重新召唤到 sqbot 旁边
+			// （背包数据保留），等它上线后再移交；不换名字、不往远处塞物品。
+			relocateCargoNearPicker(cargo);
 			return false;
 		}
 		int budget = TRANSFER_SLOTS_PER_TICK;
@@ -1052,6 +1060,41 @@ public final class FetchTask {
 			SqBotMod.LOGGER.info("[sq] 上次任务的残留物品已全部塞给 {}", cargoName);
 		}
 		return !hasMore;
+	}
+
+	/** sqbot 背包里有没有需要移交给出货假人的东西：目标物品、非空潜影盒，或倒残留模式下的任意物品。 */
+	private boolean hasCargoPayload(Bot picker, Container source) {
+		for (int slot = 0; slot < source.getContainerSize(); slot++) {
+			ItemStack stack = source.getItem(slot);
+			if (stack.isEmpty()) {
+				continue;
+			}
+			boolean target = stack.getItem() == item;
+			boolean box = ShulkerBoxes.isShulkerBox(stack);
+			if (flushLeftovers || target || (box && !ShulkerBoxes.isEmpty(stack))) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/** 把模组自己的出货假人（同一个名字）重新召唤到 sqbot 旁边，背包随 playerdata 保留。 */
+	private void relocateCargoNearPicker(ServerPlayer cargo) {
+		Bot picker = picker();
+		if (picker == null || cargoName == null) {
+			return;
+		}
+		String name = cargoName;
+		double distance = Math.sqrt(cargo.position().distanceToSqr(picker.position()));
+		SqBotMod.LOGGER.info("[sq] 出货假人【{}】离 sqbot 有 {} 格（超过 {} 格），不远程移交；重新召唤到 sqbot 旁边再放入",
+				name, String.format("%.1f", distance), String.format("%.1f", CARGO_NEAR_DISTANCE));
+		message(requesterName + " 出货假人【" + name + "】离 sqbot 太远，不能远程配货；先把它召到 sqbot 旁边（背包保留）再继续装");
+		FakePlayers.logout(server, cargo);
+		FakePlayers.forgetOwned(name);
+		Vec3 spawn = cargoSpawnPoint(picker);
+		cargoSpawnPos = spawn;
+		cargoWait = 60;
+		FakePlayers.request(server, level, name, spawn);
 	}
 
 	private boolean rotateCargo() {
