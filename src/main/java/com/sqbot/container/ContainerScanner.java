@@ -41,33 +41,63 @@ public final class ContainerScanner {
 	public static List<BlockPos> scan(ServerLevel level) {
 		String dimension = level.dimension().identifier().toString();
 		Set<BlockPos> found = new LinkedHashSet<>();
-
 		for (WarehouseRegion region : RegionStore.inDimension(dimension)) {
-			int minChunkX = region.minX() >> 4;
-			int maxChunkX = region.maxX() >> 4;
-			int minChunkZ = region.minZ() >> 4;
-			int maxChunkZ = region.maxZ() >> 4;
+			found.addAll(scanRegion(level, region));
+		}
+		return new ArrayList<>(found);
+	}
 
-			for (int chunkX = minChunkX; chunkX <= maxChunkX; chunkX++) {
-				for (int chunkZ = minChunkZ; chunkZ <= maxChunkZ; chunkZ++) {
-					LevelChunk chunk = level.getChunkSource().getChunkNow(chunkX, chunkZ);
-					if (chunk == null) {
+	/**
+	 * 扫描单个区域里已加载的容器方块。
+	 */
+	public static List<BlockPos> scanRegion(ServerLevel level, WarehouseRegion region) {
+		Set<BlockPos> found = new LinkedHashSet<>();
+		for (int chunkX = region.minX() >> 4; chunkX <= region.maxX() >> 4; chunkX++) {
+			for (int chunkZ = region.minZ() >> 4; chunkZ <= region.maxZ() >> 4; chunkZ++) {
+				LevelChunk chunk = level.getChunkSource().getChunkNow(chunkX, chunkZ);
+				if (chunk == null) {
+					continue;
+				}
+				for (BlockEntity blockEntity : chunk.getBlockEntities().values()) {
+					if (!(blockEntity instanceof Container) || !isAllowed(blockEntity)) {
 						continue;
 					}
-					for (BlockEntity blockEntity : chunk.getBlockEntities().values()) {
-						if (!(blockEntity instanceof Container) || !isAllowed(blockEntity)) {
-							continue;
-						}
-						BlockPos pos = blockEntity.getBlockPos();
-						if (region.contains(pos)) {
-							found.add(pos.immutable());
-						}
+					BlockPos pos = blockEntity.getBlockPos();
+					if (region.contains(pos)) {
+						found.add(pos.immutable());
 					}
 				}
 			}
 		}
-
 		return new ArrayList<>(found);
+	}
+
+	/**
+	 * 扫描前先把这个区域覆盖的区块加载起来，这样远处没人在的仓库也能被看见。
+	 *
+	 * @param maxChunks 最多允许加载多少个区块，超了就整体不动，避免拖垮主线程
+	 * @return {@code [区域区块总数, 已加载/触发的区块数（超限为 -1）]}
+	 */
+	public static int[] prepare(ServerLevel level, WarehouseRegion region, int maxChunks) {
+		int chunkCountX = (region.maxX() >> 4) - (region.minX() >> 4) + 1;
+		int chunkCountZ = (region.maxZ() >> 4) - (region.minZ() >> 4) + 1;
+		int total = chunkCountX * chunkCountZ;
+		if (total > maxChunks) {
+			return new int[] { total, -1 };
+		}
+
+		int loaded = 0;
+		for (int chunkX = region.minX() >> 4; chunkX <= region.maxX() >> 4; chunkX++) {
+			for (int chunkZ = region.minZ() >> 4; chunkZ <= region.maxZ() >> 4; chunkZ++) {
+				try {
+					level.getChunk(chunkX, chunkZ);
+					loaded++;
+				} catch (Throwable ignored) {
+					// 单个区块加载失败不影响其它区块
+				}
+			}
+		}
+		return new int[] { total, loaded };
 	}
 
 	/**

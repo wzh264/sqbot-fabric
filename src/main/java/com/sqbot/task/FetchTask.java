@@ -51,8 +51,10 @@ public final class FetchTask {
 	private final String itemLabel;
 	private final int needTotal;
 	private final boolean packMode;
-	/** 每 tick 最多检查几个容器槽位，决定开箱取货的节奏（1 = 一 tick 一格）。 */
+	/** 之前每 tick 最多检查几个容器槽位，决定开箱取货的节奏（1 = 一 tick 一格）。 */
 	private static final int SLOTS_PER_TICK = 1;
+	/** 每个区域扫描前最多强制加载多少个区块，超过就不强行加载。 */
+	private static final int MAX_CHUNKS_TO_LOAD = 1024;
 	/** 每 tick 最多往出货假人身上搬几格。 */
 	private static final int TRANSFER_SLOTS_PER_TICK = 4;
 
@@ -204,7 +206,27 @@ public final class FetchTask {
 
 	private void scan() {
 		long startedAt = System.nanoTime();
-		List<BlockPos> candidates = ContainerScanner.scan(level);
+
+		// 先按区域把区块加载起来，再去扫，避免“远处仓库没人、区块没加载 → 一个容器都扫不到”
+		java.util.Set<BlockPos> candidates = new java.util.LinkedHashSet<>();
+		List<com.sqbot.region.WarehouseRegion> regions = com.sqbot.region.RegionStore
+				.inDimension(level.dimension().identifier().toString());
+		if (regions.isEmpty()) {
+			fail("当前维度还没有圈选拾取区域，先用 /sq qx 圈一个，任务终止");
+			return;
+		}
+		for (int i = 0; i < regions.size(); i++) {
+			com.sqbot.region.WarehouseRegion region = regions.get(i);
+			int[] prep = ContainerScanner.prepare(level, region, MAX_CHUNKS_TO_LOAD);
+			if (prep[1] < 0) {
+				SqBotMod.LOGGER.warn("[sq] 区域 #{} {} 覆盖 {} 个区块，超过上限 {}，不强制加载，只扫已加载的部分",
+						i + 1, region.describe(), prep[0], MAX_CHUNKS_TO_LOAD);
+			}
+			List<BlockPos> inRegion = ContainerScanner.scanRegion(level, region);
+			SqBotMod.LOGGER.info("[sq] 区域 #{} {}：候选容器 {} 个", i + 1, region.describe(), inRegion.size());
+			candidates.addAll(inRegion);
+		}
+
 		int estimated = 0;
 
 		for (BlockPos pos : candidates) {
