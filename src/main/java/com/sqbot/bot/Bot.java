@@ -197,13 +197,18 @@ public final class Bot {
 		boolean advanced = false;
 		while (!path.isEmpty()) {
 			BlockPos waypoint = path.get(0);
+			double waypointFeet = WalkPath.standFeetY(level, waypoint);
+			if (Double.isNaN(waypointFeet)) {
+				// 路点所在方块变了（被放上/挖掉方块）：重新找路
+				path.clear();
+				break;
+			}
 			double dx = waypoint.getX() + 0.5D - feet.x;
 			double dz = waypoint.getZ() + 0.5D - feet.z;
 			double flat = Math.sqrt(dx * dx + dz * dz);
-			// 地面可能是地毯/半砖这类矮一截的方块：假人脚高会比格子 y 低（最多约 1 格），
-			// 所以只要水平进了格子就换下一个路点；但往下的路点要等掉到离它 0.75 格以内再换，
-			// 不能在还站在上层边缘时就急着切到下层路点。
-			if (flat <= ARRIVE_DISTANCE && waypoint.getY() >= feet.y - 0.75D) {
+			// 用路点实际可站立的脚高判断（地毯/半砖/楼梯的脚高在格子内部）：
+			// 往下的路点要等掉到离它 0.75 格以内再换，不能在还站在上层边缘时就急着切到下层路点。
+			if (flat <= ARRIVE_DISTANCE && Math.abs(feet.y - waypointFeet) <= 0.75D) {
 				path.remove(0);
 				advanced = true;
 				continue;
@@ -216,23 +221,30 @@ public final class Bot {
 		}
 
 		if (path.isEmpty()) {
+			double targetFeet = WalkPath.standFeetY(level, moveTarget);
+			if (Double.isNaN(targetFeet)) {
+				failMove("目标格已经不能站人");
+				return;
+			}
 			double toCenterX = feet.x - (moveTarget.getX() + 0.5D);
 			double toCenterZ = feet.z - (moveTarget.getZ() + 0.5D);
-			double dy = feet.y - moveTarget.getY();
-			// 地面可能是半砖/地毯这类矮一截的方块：假人站在上面时脚高会低于格子的 y（最多低 1 格），
-			// 这里放宽下限；但站在“下面一层整格地板”上（dy <= -1）不算到达。
-			boolean inTargetColumn = toCenterX * toCenterX + toCenterZ * toCenterZ <= 0.55D * 0.55D && dy >= -1.0D;
+			double dy = feet.y - targetFeet;
+			boolean inTargetColumn = toCenterX * toCenterX + toCenterZ * toCenterZ <= 0.55D * 0.55D && dy >= -0.2D;
 			if (inTargetColumn) {
-				if (grounded() && dy <= 0.3D) {
+				if (grounded() && Math.abs(dy) <= 0.3D) {
 					// 真的站到目标格上了
 					verticalVelocity = 0.0D;
 					arrived = true;
 					noProgressTicks = 0;
 					return;
 				}
+				if (grounded()) {
+					// 站在目标列却不是目标脚高（被别的方块垫住/卡住）：重新找路或放弃
+					replanOrFail(level, "到了目标位置但高度不对");
+					return;
+				}
 				// 还在目标格上方（刚跳上台阶/刚走完台阶）：让它自然落地，不算卡住、不重新找路
-				verticalVelocity = grounded() ? 0.0D
-						: Math.max(verticalVelocity - GRAVITY_PER_TICK, -MAX_FALL_SPEED);
+				verticalVelocity = Math.max(verticalVelocity - GRAVITY_PER_TICK, -MAX_FALL_SPEED);
 				player.move(MoverType.SELF, new Vec3(0.0D, verticalVelocity, 0.0D));
 				player.fallDistance = 0.0D;
 				syncChunk();
@@ -243,11 +255,16 @@ public final class Bot {
 		}
 
 		BlockPos waypoint = path.get(0);
+		double waypointFeet = WalkPath.standFeetY(level, waypoint);
+		if (Double.isNaN(waypointFeet)) {
+			replanOrFail(level, "路点已经不能站人");
+			return;
+		}
 		double dx = waypoint.getX() + 0.5D - feet.x;
 		double dz = waypoint.getZ() + 0.5D - feet.z;
 		double flat = Math.sqrt(dx * dx + dz * dz);
-		// 真正上一格台阶才跳；站在地毯/半砖上走路时，脚下的实际高度本来就比格子 y 低，不该每步都跳
-		boolean wantJump = waypoint.getY() > feet.y + 0.99D;
+		// 超过原版台阶高度（0.6）才起跳；地毯/半砖这类 0.06~0.5 的小台阶交给原版 move 的台阶判定自动走上去
+		boolean wantJump = waypointFeet > feet.y + 0.6D;
 
 		if (grounded()) {
 			verticalVelocity = wantJump ? JUMP_VELOCITY : 0.0D;
@@ -429,13 +446,17 @@ public final class Bot {
 		if (stand.equals(box) || !level.isLoaded(box)) {
 			return false;
 		}
-		// 与寻路使用同一套「能站人」标准：脚下实心、脚/头两格都没有碰撞
-		return WalkPath.canStand(level, stand) && eyesCanSee(level, stand, box);
+		// 与寻路使用同一套「能站人」标准（按真实碰撞体，楼梯/半砖/地毯等薄地面也算）
+		double standFeetY = WalkPath.standFeetY(level, stand);
+		if (Double.isNaN(standFeetY)) {
+			return false;
+		}
+		return eyesCanSee(level, stand, standFeetY, box);
 	}
 
-	/** 站位的眼睛到箱子的直线上没有被别的实心方块挡住。 */
-	private static boolean eyesCanSee(ServerLevel level, BlockPos stand, BlockPos box) {
-		Vec3 eye = Vec3.atBottomCenterOf(stand).add(0.0D, PLAYER_EYE_HEIGHT, 0.0D);
+	/** 站位的眼睛到箱子的直线上没有被别的实心方块挡住（眼睛按实际脚高 + 1.62 算）。 */
+	private static boolean eyesCanSee(ServerLevel level, BlockPos stand, double standFeetY, BlockPos box) {
+		Vec3 eye = new Vec3(stand.getX() + 0.5D, standFeetY + PLAYER_EYE_HEIGHT, stand.getZ() + 0.5D);
 		Vec3 target = Vec3.atCenterOf(box);
 		// 只沿着视线采样中间点，避免依赖 clip 的具体签名
 		for (int step = 1; step <= 3; step++) {

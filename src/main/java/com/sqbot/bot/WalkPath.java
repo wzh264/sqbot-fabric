@@ -9,14 +9,15 @@ import java.util.Map;
 import java.util.PriorityQueue;
 
 import net.minecraft.core.BlockPos;
-import net.minecraft.core.Direction;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.shapes.VoxelShape;
 
 /**
  * 让假人像玩家一样走路的简易网格寻路（A*）。
  *
- * <p>只在「能站人的格子」之间走：4 个水平方向，允许上一格台阶（跳）和往下掉 1~3 格，
+ * <p>只在「能站人的格子」之间走：4 个水平方向，允许上一格台阶（跳）和往下掉 1~6 格，
  * 不会穿墙、不会钻方块。找不到路就返回 null，由调用方决定跳过该目标或等待，
  * 绝不会把假人瞬移过去。</p>
  */
@@ -34,6 +35,11 @@ public final class WalkPath {
 	private static final double WALK_COST = 1.0D;
 	private static final double STEP_UP_COST = 2.2D;
 	private static final double DROP_COST_PER_BLOCK = 0.4D;
+	/** 玩家碰撞箱：宽 0.6、高 1.8；各缩一点，避免刚好贴着方块边界时被误判碰撞。 */
+	private static final double PLAYER_HALF_WIDTH = 0.3D - 1.0E-4D;
+	private static final double PLAYER_HEIGHT = 1.8D - 1.0E-3D;
+	/** 支撑探测盒的厚度。 */
+	private static final double SUPPORT_DEPTH = 0.02D;
 
 	private WalkPath() {
 	}
@@ -66,6 +72,8 @@ public final class WalkPath {
 
 		Map<BlockPos, Double> gScore = new HashMap<>();
 		Map<BlockPos, BlockPos> cameFrom = new HashMap<>();
+		// 同一次搜索里格子状态不会变：可站立脚高按格子缓存，避免同一格反复做碰撞查询
+		Map<BlockPos, Double> feetCache = new HashMap<>();
 		// 不直接改写队列里的节点分数：找到更优路线时重新入队一条记录，poll 时丢弃过期的旧记录。
 		PriorityQueue<Open> open = new PriorityQueue<>(Comparator.comparingDouble(Open::f));
 		gScore.put(from, 0.0D);
@@ -83,7 +91,7 @@ public final class WalkPath {
 			if (current.pos().equals(to)) {
 				return buildPath(cameFrom, current.pos());
 			}
-			for (Neighbour neighbour : neighbours(level, current.pos(), to)) {
+			for (Neighbour neighbour : neighbours(level, current.pos(), to, feetCache)) {
 				double tentative = best + neighbour.cost();
 				if (tentative >= gScore.getOrDefault(neighbour.pos(), Double.MAX_VALUE)) {
 					continue;
@@ -110,7 +118,8 @@ public final class WalkPath {
 		return path;
 	}
 
-	private static List<Neighbour> neighbours(ServerLevel level, BlockPos from, BlockPos goal) {
+	private static List<Neighbour> neighbours(ServerLevel level, BlockPos from, BlockPos goal,
+			Map<BlockPos, Double> feetCache) {
 		List<Neighbour> result = new ArrayList<>(4);
 		for (int[] dir : HORIZONTAL) {
 			BlockPos side = from.offset(dir[0], 0, dir[1]);
@@ -119,13 +128,14 @@ public final class WalkPath {
 			}
 
 			// 1) 同一层平地
-			if (canStand(level, side)) {
+			if (canStand(level, side, feetCache)) {
 				result.add(new Neighbour(side, WALK_COST));
 				continue;
 			}
 
 			// 2) 上一格台阶（需要跳）：起跳处头顶要有空间，落点要站得住
-			if (canStand(level, side.above()) && isClear(level, from.above(2)) && isClear(level, side.above(2))) {
+			if (canStand(level, side.above(), feetCache) && isClear(level, from.above(2))
+					&& isClear(level, side.above(2))) {
 				result.add(new Neighbour(side.above(), STEP_UP_COST));
 				continue;
 			}
@@ -139,7 +149,7 @@ public final class WalkPath {
 				if (!level.isLoaded(below)) {
 					break;
 				}
-				if (!canStand(level, below)) {
+				if (!canStand(level, below, feetCache)) {
 					continue;
 				}
 				boolean columnClear = true;
@@ -166,24 +176,95 @@ public final class WalkPath {
 	}
 
 	/**
-	 * 站在这里是否合理：脚下有实心方块（上表面能站住），脚和头两格都能通过，区块已加载。
+	 * 站在 {@code cell} 这个「脚所在的方块格」（也就是 {@code player.blockPosition()}）时，
+	 * 脚底的实际高度；站不了返回 {@code NaN}。
+	 *
+	 * <p>判定基于真实碰撞体而不是「脚下必须是完整实心方块」：
+	 * 优先看格底（正下方方块的顶面，包括上半砖、楼梯上半级的顶面等）；
+	 * 否则看格子内部本身有半高/薄片方块的情况（下半个台阶、楼梯底级、地毯、雪层等），
+	 * 取脚底范围内碰撞体的最高顶面。两种都要求 0.6×1.8 的玩家碰撞箱没有碰撞。</p>
+	 */
+	public static double standFeetY(ServerLevel level, BlockPos cell) {
+		if (cell.getY() < level.getMinY() || cell.getY() > level.getMaxY()) {
+			return Double.NaN;
+		}
+		if (!level.isLoaded(cell)) {
+			return Double.NaN;
+		}
+		double x = cell.getX() + 0.5D;
+		double z = cell.getZ() + 0.5D;
+
+		// 1) 脚踩在格底（正下方方块 / 同格上半部分的顶面，例如上半砖、楼梯顶面）
+		double feet = cell.getY();
+		if (hasSupport(level, x, feet, z) && bodyClear(level, x, feet, z)) {
+			return feet;
+		}
+
+		// 2) 格子内部本身是半高/薄片方块：站在它的顶面上（脚高落在格子内部）
+		double top = highestTopInFootprint(level, cell);
+		if (top > 1.0E-4D && top < 1.0D - 1.0E-4D) {
+			feet = cell.getY() + top;
+			if (hasSupport(level, x, feet, z) && bodyClear(level, x, feet, z)) {
+				return feet;
+			}
+		}
+		return Double.NaN;
+	}
+
+	/**
+	 * 站在这里是否合理：玩家碰撞箱放得下、脚下有真实支撑（楼梯/台阶/地毯等薄地面也算）。
 	 */
 	public static boolean canStand(ServerLevel level, BlockPos feet) {
-		if (feet.getY() < level.getMinY() || feet.getY() > level.getMaxY()) {
-			return false;
+		return !Double.isNaN(standFeetY(level, feet));
+	}
+
+	private static boolean canStand(ServerLevel level, BlockPos feet, Map<BlockPos, Double> feetCache) {
+		return !Double.isNaN(cachedFeetY(level, feet, feetCache));
+	}
+
+	private static double cachedFeetY(ServerLevel level, BlockPos cell, Map<BlockPos, Double> feetCache) {
+		Double cached = feetCache.get(cell);
+		if (cached != null) {
+			return cached;
 		}
-		if (!level.isLoaded(feet)) {
-			return false;
+		double value = standFeetY(level, cell);
+		feetCache.put(cell, value);
+		return value;
+	}
+
+	/** 脚底正下方 2 厘米范围内有没有碰撞体（任何形状的顶面都算支撑）。 */
+	private static boolean hasSupport(ServerLevel level, double x, double feetY, double z) {
+		AABB support = new AABB(x - PLAYER_HALF_WIDTH, feetY - SUPPORT_DEPTH, z - PLAYER_HALF_WIDTH,
+				x + PLAYER_HALF_WIDTH, feetY, z + PLAYER_HALF_WIDTH);
+		return !level.noCollision(support);
+	}
+
+	/** 从脚底往上 1.8 格高的玩家碰撞箱没有被方块挡住。 */
+	private static boolean bodyClear(ServerLevel level, double x, double feetY, double z) {
+		AABB body = new AABB(x - PLAYER_HALF_WIDTH, feetY + 1.0E-4D, z - PLAYER_HALF_WIDTH,
+				x + PLAYER_HALF_WIDTH, feetY + PLAYER_HEIGHT, z + PLAYER_HALF_WIDTH);
+		return level.noCollision(body);
+	}
+
+	/**
+	 * 格子自身碰撞体在玩家脚底范围（格子中央 0.6×0.6）内的最高顶面（0~1，相对格子底部）。
+	 * 楼梯之类的最高顶面通常是 1.0，这类由「站在上面一格」的格底支撑路径处理。
+	 */
+	private static double highestTopInFootprint(ServerLevel level, BlockPos cell) {
+		BlockState state = level.getBlockState(cell);
+		VoxelShape shape = state.getCollisionShape(level, cell);
+		if (shape.isEmpty()) {
+			return 0.0D;
 		}
-		if (!isClear(level, feet) || !isClear(level, feet.above())) {
-			return false;
+		double top = 0.0D;
+		double minX = 0.5D - PLAYER_HALF_WIDTH;
+		double maxX = 0.5D + PLAYER_HALF_WIDTH;
+		for (AABB box : shape.toAabbs()) {
+			if (box.maxX > minX && box.minX < maxX && box.maxZ > minX && box.minZ < maxX) {
+				top = Math.max(top, box.maxY);
+			}
 		}
-		BlockPos below = feet.below();
-		BlockState state = level.getBlockState(below);
-		if (state.getCollisionShape(level, below).isEmpty()) {
-			return false;
-		}
-		return state.isFaceSturdy(level, below, Direction.UP);
+		return top;
 	}
 
 	/**

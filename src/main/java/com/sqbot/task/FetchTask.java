@@ -172,7 +172,11 @@ public final class FetchTask {
 			List<BlockPos> candidates = Bot.standCandidatesNear(level, box, Vec3.atCenterOf(box));
 			if (!candidates.isEmpty()) {
 				BlockPos stand = candidates.get(0);
-				nearBox = new Vec3(stand.getX() + 0.5D, stand.getY(), stand.getZ() + 0.5D);
+				double standFeetY = WalkPath.standFeetY(level, stand);
+				if (Double.isNaN(standFeetY)) {
+					continue;
+				}
+				nearBox = new Vec3(stand.getX() + 0.5D, standFeetY, stand.getZ() + 0.5D);
 				break;
 			}
 		}
