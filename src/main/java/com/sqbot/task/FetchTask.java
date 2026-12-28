@@ -351,8 +351,17 @@ public final class FetchTask {
 				SqBotMod.LOGGER.info("出货假人【{}】已在线，直接使用", candidate);
 				return true;
 			}
-			fail("生成出货假人【" + candidate + "】失败，存在重名假人，任务终止");
-			return false;
+			// 这个名字已经有假人在线（很可能是玩家自己 /player bot1 spawn 出来取旧货，还没取完）：
+			// 不能把它踢下线（里面有货），也不该因此把整个任务判死，直接换下一个名字
+			SqBotMod.LOGGER.warn("[sq] 出货假人名字 {} 已有玩家在线，自动改用下一个名字", candidate);
+			message(requesterName + " 出货假人【" + candidate + "】已经在线（可能你自己召唤出来取货），换个名字继续装");
+			if (botSeq >= MAX_CARGO_NAMES) {
+				fail("连续 " + MAX_CARGO_NAMES + " 个出货假人名字都被占用，任务终止");
+				return false;
+			}
+			botSeq++;
+			cargoName = null;
+			return requestCargo();
 		}
 
 		Bot picker = picker();
