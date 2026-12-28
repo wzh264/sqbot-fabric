@@ -20,6 +20,7 @@ import com.sqbot.item.ShulkerBoxes;
 import com.sqbot.region.RegionStore;
 
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
@@ -703,8 +704,8 @@ public final class FetchTask {
 	private BlockPos chooseReachableStand(Bot picker, BlockPos box) {
 		List<BlockPos> candidates = Bot.standCandidatesNear(level, box, picker.position());
 		if (candidates.isEmpty()) {
-			SqBotMod.LOGGER.warn("[sq] 箱子 {} 周围没有合格站位（被方块/其它箱子围死，或箱子被上方方块挡住）",
-					box.toShortString());
+			SqBotMod.LOGGER.warn("[sq] 箱子 {} 周围没有合格站位（被方块/其它箱子围死，或箱子被上方方块挡住）：{}",
+					box.toShortString(), describeStandCells(box));
 			return null;
 		}
 		BlockPos start = picker.player().blockPosition();
@@ -723,6 +724,20 @@ public final class FetchTask {
 				box.toShortString(), candidates.size(), picker.position(), startCell.toShortString(),
 				String.format("%.1f", Math.sqrt(picker.position().distanceToSqr(Vec3.atCenterOf(box)))));
 		return null;
+	}
+
+	/** 选位失败时的现场描述：箱子上方方块 + 同层四邻各是什么方块、能不能站。 */
+	private String describeStandCells(BlockPos box) {
+		StringBuilder text = new StringBuilder("箱子上方=")
+				.append(level.getBlockState(box.above()).getBlock().getName().getString());
+		for (Direction direction : Direction.Plane.HORIZONTAL) {
+			BlockPos cell = box.relative(direction);
+			double feet = WalkPath.standFeetY(level, cell);
+			text.append("；").append(direction.getName()).append(" ").append(cell.toShortString()).append("=")
+					.append(level.getBlockState(cell).getBlock().getName().getString())
+					.append(Double.isNaN(feet) ? " 站不了" : String.format(" 可站(脚高%.2f)", feet));
+		}
+		return text.toString();
 	}
 
 	/**

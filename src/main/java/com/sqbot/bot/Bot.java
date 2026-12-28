@@ -408,7 +408,9 @@ public final class Bot {
 				} else if (tier == 2) {
 					candidate = candidate.above();
 				}
-				if (isValidStand(level, candidate, box)) {
+				// 同层相邻就是「站到箱子正前方」，不需要视线采样（箱子正上方有别的箱子时，
+				// 旧的 3 点采样会把下方的箱子误判成被挡住——5 层箱子墙最下面一排因此永远选不到站位）
+				if (isValidStand(level, candidate, box, tier == 0)) {
 					sameTier.add(candidate);
 				}
 			}
@@ -421,7 +423,7 @@ public final class Bot {
 			List<BlockPos> sameTier = new ArrayList<>();
 			for (Direction direction : Direction.Plane.HORIZONTAL) {
 				BlockPos candidate = box.relative(direction).below(down);
-				if (isValidStand(level, candidate, box)) {
+				if (isValidStand(level, candidate, box, false)) {
 					sameTier.add(candidate);
 				}
 			}
@@ -441,8 +443,11 @@ public final class Bot {
 		return standPointNear(level, box, Vec3.atCenterOf(box));
 	}
 
-	/** 站得住、看得见箱子、区块已加载，才算是能开这个箱子的站位。 */
-	private static boolean isValidStand(ServerLevel level, BlockPos stand, BlockPos box) {
+	/**
+	 * 站得住、区块已加载，才算是能开这个箱子的站位。
+	 * 同层相邻格（{@code adjacentSameLevel}）直接算合格；下层/上层/更远的格子还要求眼睛能看到箱子。
+	 */
+	private static boolean isValidStand(ServerLevel level, BlockPos stand, BlockPos box, boolean adjacentSameLevel) {
 		if (stand.equals(box) || !level.isLoaded(box)) {
 			return false;
 		}
@@ -450,6 +455,9 @@ public final class Bot {
 		double standFeetY = WalkPath.standFeetY(level, stand);
 		if (Double.isNaN(standFeetY)) {
 			return false;
+		}
+		if (adjacentSameLevel) {
+			return true;
 		}
 		return eyesCanSee(level, stand, standFeetY, box);
 	}
