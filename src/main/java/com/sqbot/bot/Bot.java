@@ -36,7 +36,8 @@ public final class Bot {
 	private static final double GRAVITY_PER_TICK = 0.08D;
 	private static final double JUMP_VELOCITY = 0.42D;
 	private static final double MAX_FALL_SPEED = 1.6D;
-	private static final double ARRIVE_DISTANCE = 0.45D;
+	/** 到达路点中心的水平阈值。取小一点：拐弯时人还贴着走廊中线，AABB 不会蹭到两侧方块/箱子。 */
+	private static final double ARRIVE_DISTANCE = 0.15D;
 	/** 连续这么多 tick 没有离当前路点更近，就认为被挡住了，重新找路。 */
 	private static final int NO_PROGRESS_LIMIT = 30;
 	/** 同一个目标最多重新找路几次，超过就放弃这个目标（由任务跳过这个箱子），绝不瞬移。 */
@@ -263,8 +264,9 @@ public final class Bot {
 		double dx = waypoint.getX() + 0.5D - feet.x;
 		double dz = waypoint.getZ() + 0.5D - feet.z;
 		double flat = Math.sqrt(dx * dx + dz * dz);
-		// 超过原版台阶高度（0.6）才起跳；地毯/半砖这类 0.06~0.5 的小台阶交给原版 move 的台阶判定自动走上去
-		boolean wantJump = waypointFeet > feet.y + 0.6D;
+		// 0.5 以内的小台阶（地毯/半砖等）交给原版 move 的台阶判定自动走上去；
+		// 超过 0.55 才起跳（留一点余量，避免踩在原版最大台阶高度 0.6 的边缘上被卡住）
+		boolean wantJump = waypointFeet > feet.y + 0.55D;
 
 		if (grounded()) {
 			verticalVelocity = wantJump ? JUMP_VELOCITY : 0.0D;
@@ -312,10 +314,32 @@ public final class Bot {
 	 * 重新找一条路；已经连续失败太多次就直接放弃这个目标（让任务换下一个箱子），不瞬移。
 	 */
 	private void replanOrFail(ServerLevel level, String reason) {
+		logStuck(reason);
 		replans++;
 		if (replans > MAX_REPLANS || !planPath(level)) {
 			failMove(reason);
 		}
+	}
+
+	/** 卡住/重寻路时的现场日志：位置、所在方块、脚下方块、当前路点及其脚高，方便定位是哪一格过不去。 */
+	private void logStuck(String reason) {
+		BlockPos cell = player.blockPosition();
+		BlockPos below = BlockPos.containing(player.getX(), player.getY() - 0.01D, player.getZ());
+		String waypointText = "无";
+		String waypointFeetText = "-";
+		if (!path.isEmpty()) {
+			BlockPos waypoint = path.get(0);
+			double waypointFeet = WalkPath.standFeetY(level(), waypoint);
+			waypointText = waypoint.toShortString();
+			waypointFeetText = Double.isNaN(waypointFeet) ? "NaN" : String.format("%.2f", waypointFeet);
+		}
+		com.sqbot.SqBotMod.LOGGER.info(
+				"[sq] {} 卡住/重寻路（{}）：位置 ({},{},{})，所在格 {}={}，脚下 {}={}，当前路点 {}（脚高 {}），剩余路点 {}，目标 {}，已重寻路 {} 次",
+				name(), reason, String.format("%.2f", player.getX()), String.format("%.2f", player.getY()),
+				String.format("%.2f", player.getZ()), cell.toShortString(),
+				level().getBlockState(cell).getBlock().getName().getString(), below.toShortString(),
+				level().getBlockState(below).getBlock().getName().getString(), waypointText, waypointFeetText,
+				path.size(), moveTarget == null ? "?" : moveTarget.toShortString(), replans + 1);
 	}
 
 	private void failMove(String reason) {
@@ -326,8 +350,10 @@ public final class Bot {
 		noProgressTicks = 0;
 		bestWaypointDistSq = Double.MAX_VALUE;
 		verticalVelocity = 0.0D;
-		com.sqbot.SqBotMod.LOGGER.info("[sq] {} 放弃前往 {}：{}", name(),
-				moveTarget == null ? "?" : moveTarget.toShortString(), reason);
+		com.sqbot.SqBotMod.LOGGER.info("[sq] {} 放弃前往 {}：{}；当前位置 ({},{},{})，所在格 {}", name(),
+				moveTarget == null ? "?" : moveTarget.toShortString(), reason,
+				String.format("%.2f", player.getX()), String.format("%.2f", player.getY()),
+				String.format("%.2f", player.getZ()), player.blockPosition().toShortString());
 	}
 
 	/**

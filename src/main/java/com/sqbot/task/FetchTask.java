@@ -98,6 +98,9 @@ public final class FetchTask {
 	private int finishTicks = -1;
 	/** 因为周围没有可站的位置 / 走不到而跳过的箱子数。 */
 	private int skippedBoxes;
+	/** 当前箱子的候选站位（按优先级排序）以及正在尝试的下标。 */
+	private List<BlockPos> standCandidates = new ArrayList<>();
+	private int standIndex = -1;
 	private boolean done;
 	private boolean cancelled;
 
@@ -603,10 +606,17 @@ public final class FetchTask {
 			case TRAVEL -> {
 				if (box.equals(picker.currentBox())) {
 					if (picker.moveFailed()) {
-						// 真的走不过去（被挡死/路线走不通）：不瞬移，跳过这个箱子看下一个
+						// 当前的站位真的走不过去：先试这个箱子的下一个候选站位，都不行再跳过这个箱子
+						SqBotMod.LOGGER.warn("[sq] 拾取假人 {} 走到箱子 {} 的站位 {} 被挡住，尝试下一个候选站位",
+								pickerName, box.toShortString(),
+								standIndex >= 0 && standIndex < standCandidates.size()
+										? standCandidates.get(standIndex).toShortString() : "?");
+						picker.stopMoving();
+						if (tryNextStand(picker, box)) {
+							return;
+						}
 						SqBotMod.LOGGER.warn("[sq] 拾取假人 {} 走不到箱子 {}，跳过", pickerName, box.toShortString());
 						skippedBoxes++;
-						picker.stopMoving();
 						picker.setCurrentBox(null);
 						cursor++;
 						if (cursor >= boxes.size()) {
@@ -618,8 +628,9 @@ public final class FetchTask {
 				} else {
 					picker.stopMoving();
 					picker.setCurrentBox(box);
-					BlockPos stand = chooseReachableStand(picker, box);
-					if (stand == null) {
+					standCandidates = new ArrayList<>(Bot.standCandidatesNear(level, box, picker.position()));
+					standIndex = -1;
+					if (!tryNextStand(picker, box)) {
 						// 这个箱子旁边没有能站的位置，或站位都走不到：跳过它，接着找下一个箱子
 						SqBotMod.LOGGER.warn("[sq] 拾取假人 {} 无法到达箱子 {}（没有可站且可达的位置），跳过", pickerName,
 								box.toShortString());
@@ -632,9 +643,6 @@ public final class FetchTask {
 						}
 						return;
 					}
-					picker.setMoveTarget(stand);
-					SqBotMod.LOGGER.info("[sq] 拾取假人 {} 前往第 {}/{} 个箱子 {}，站位 {}", pickerName, cursor + 1,
-							boxes.size(), box.toShortString(), stand.toShortString());
 				}
 				if (picker.arrived()) {
 					picker.faceTowards(Vec3.atCenterOf(box));
@@ -653,32 +661,37 @@ public final class FetchTask {
 	}
 
 	/**
-	 * 在箱子旁边挑「第一个从假人当前位置真的走得到」的合格站位。
-	 * 找不到就返回 {@code null}（这个箱子跳过），绝不返回站不进去的格子。
+	 * 从 {@code standIndex + 1} 开始，挑下一个「从假人当前位置真的走得到」的候选站位并设为移动目标。
+	 * 找不到返回 {@code false}（这个箱子跳过），绝不返回站不进去的格子。
 	 */
-	private BlockPos chooseReachableStand(Bot picker, BlockPos box) {
-		List<BlockPos> candidates = Bot.standCandidatesNear(level, box, picker.position());
-		if (candidates.isEmpty()) {
+	private boolean tryNextStand(Bot picker, BlockPos box) {
+		if (standCandidates.isEmpty()) {
 			SqBotMod.LOGGER.warn("[sq] 箱子 {} 周围没有合格站位（被方块/其它箱子围死，或箱子被上方方块挡住）：{}",
 					box.toShortString(), describeStandCells(box));
-			return null;
+			return false;
 		}
 		BlockPos start = picker.player().blockPosition();
 		BlockPos startCell = WalkPath.standCellAt(level, start);
 		if (startCell == null) {
 			SqBotMod.LOGGER.warn("[sq] 拾取假人当前格 {}（脚高 {}）归不到可站立格上，无法寻路", start.toShortString(),
 					picker.position().y);
-			return null;
+			return false;
 		}
-		for (BlockPos candidate : candidates) {
+		for (int i = standIndex + 1; i < standCandidates.size(); i++) {
+			BlockPos candidate = standCandidates.get(i);
 			if (WalkPath.find(level, start, candidate, WalkPath.DEFAULT_MAX_NODES) != null) {
-				return candidate;
+				standIndex = i;
+				picker.setMoveTarget(candidate);
+				SqBotMod.LOGGER.info("[sq] 拾取假人 {} 前往第 {}/{} 个箱子 {}，站位 {}{}", pickerName, cursor + 1,
+						boxes.size(), box.toShortString(), candidate.toShortString(),
+						i > 0 ? "（第 " + (i + 1) + " 个候选站位）" : "");
+				return true;
 			}
 		}
 		SqBotMod.LOGGER.warn("[sq] 箱子 {} 有 {} 个候选站位，但从 {}（格 {}）都走不到（距离/高度超出寻路范围或被隔开），距离 {} 格",
-				box.toShortString(), candidates.size(), picker.position(), startCell.toShortString(),
+				box.toShortString(), standCandidates.size(), picker.position(), startCell.toShortString(),
 				String.format("%.1f", Math.sqrt(picker.position().distanceToSqr(Vec3.atCenterOf(box)))));
-		return null;
+		return false;
 	}
 
 	/** 选位失败时的现场描述：箱子上方方块 + 同层四邻各是什么方块、能不能站。 */
