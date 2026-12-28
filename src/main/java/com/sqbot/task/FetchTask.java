@@ -39,6 +39,7 @@ public final class FetchTask {
 	private enum Phase {
 		TRAVEL,
 		OPENING,
+		TAKING,
 		FINISHING
 	}
 
@@ -50,8 +51,22 @@ public final class FetchTask {
 	private final String itemLabel;
 	private final int needTotal;
 	private final boolean packMode;
+	/** 每 tick 最多检查几个容器槽位，决定开箱取货的节奏（1 = 一 tick 一格）。 */
+	private static final int SLOTS_PER_TICK = 1;
+	/** 每 tick 最多往出货假人身上搬几格。 */
+	private static final int TRANSFER_SLOTS_PER_TICK = 4;
+
 	private final String cargoBase = "bot";
-	private String pickerName;
+	/** 取货固定由常驻拾取假人 sqbot 完成。 */
+	private final String pickerName = BotRegistry.SQBOT;
+	/** 玩家绑定的专属出货假人；没绑定就是 null，用 bot1、bot2……。 */
+	private final String boundCargo;
+	private boolean boundUsed;
+	private int slotCursor;
+	private int boxTaken;
+	/** 拾取假人背包里有上次任务残留时，先把它们塞给出货假人，不删物品。 */
+	private boolean flushLeftovers;
+	private final long startedAt = System.currentTimeMillis();
 
 	private final List<BlockPos> boxes = new ArrayList<>();
 	private int cursor;
@@ -82,7 +97,7 @@ public final class FetchTask {
 		this.itemLabel = itemLabel;
 		this.needTotal = needTotal;
 		this.packMode = PackingRules.shouldPack(needTotal, item);
-		this.pickerName = BindingStore.pickerOf(requesterId);
+		this.boundCargo = BindingStore.cargoOf(requesterId);
 	}
 
 	public UUID requesterId() {
@@ -121,14 +136,21 @@ public final class FetchTask {
 	}
 
 	/**
-	 * 拾取假人的召唤位置：区域里最近的箱子旁边。
+	 * 拾取假人的召唤位置：玩家就在仓库附近时直接召唤在玩家脚下（能看见它走过去），
+	 * 玩家离得太远就召唤在第一个箱子旁边，免得走一大段路。
 	 */
 	private Vec3 pickerSpawnPoint() {
 		if (boxes.isEmpty()) {
 			return Vec3.atCenterOf(BlockPos.ZERO.above(64));
 		}
 		BlockPos stand = Bot.standPointNear(level, boxes.get(0));
-		return new Vec3(stand.getX() + 0.5D, stand.getY(), stand.getZ() + 0.5D);
+		Vec3 nearBox = new Vec3(stand.getX() + 0.5D, stand.getY(), stand.getZ() + 0.5D);
+		ServerPlayer requester = server.getPlayerList().getPlayer(requesterId);
+		if (requester != null && requester.level() == level
+				&& requester.position().distanceToSqr(nearBox) <= 64.0D * 64.0D) {
+			return requester.position();
+		}
+		return nearBox;
 	}
 
 	// ------------------------------------------------------------------
@@ -157,8 +179,8 @@ public final class FetchTask {
 				return;
 			}
 			if (!picker.isEmpty()) {
-				picker.clearInventory();
-				SqBotMod.LOGGER.warn("{} 背包里残留了上次的东西，已清空", pickerName);
+				flushLeftovers = true;
+				SqBotMod.LOGGER.warn("[sq] {} 背包里有上次任务残留的物品，先塞给出货假人", pickerName);
 			}
 		} else {
 			if (!BotRegistry.isPending(pickerName)) {
@@ -170,6 +192,9 @@ public final class FetchTask {
 		}
 
 		requestCargo();
+		if (flushLeftovers) {
+			pendingTransfer = true;
+		}
 	}
 
 	private boolean sameDimension(Bot picker) {
@@ -216,8 +241,19 @@ public final class FetchTask {
 	 * 发起出货假人的召唤（Carpet 会延迟一个 tick 才真正登录，所以这里只发指令）。
 	 */
 	private boolean requestCargo() {
-		String candidate = cargoBase + botSeq;
-		if (FakePlayers.find(server, candidate) != null) {
+		boolean useBound = !boundUsed && boundCargo != null;
+		String candidate = useBound ? boundCargo : cargoBase + botSeq;
+
+		ServerPlayer existing = FakePlayers.find(server, candidate);
+		if (existing != null) {
+			if (useBound) {
+				// 玩家绑定的假人正好在线，直接拿来当出货假人
+				this.cargoName = candidate;
+				this.cargoWait = 1;
+				boundUsed = true;
+				SqBotMod.LOGGER.info("出货假人【{}】已在线，直接使用", candidate);
+				return true;
+			}
 			fail("生成出货假人【" + candidate + "】失败，存在重名假人，任务终止");
 			return false;
 		}
@@ -229,6 +265,9 @@ public final class FetchTask {
 
 		this.cargoName = candidate;
 		this.cargoWait = 60;
+		if (useBound) {
+			boundUsed = true;
+		}
 		FakePlayers.request(server, level, candidate, spawn);
 		SqBotMod.LOGGER.info("已请求召唤出货假人 {} @ {}", candidate, spawn);
 		return true;
@@ -279,8 +318,9 @@ public final class FetchTask {
 				return;
 			}
 			if (!picker.isEmpty()) {
-				picker.clearInventory();
-				SqBotMod.LOGGER.warn("{} 背包里残留了上次的东西，已清空", pickerName);
+				flushLeftovers = true;
+				pendingTransfer = true;
+				SqBotMod.LOGGER.warn("[sq] {} 背包里有上次任务残留的物品，先塞给出货假人", pickerName);
 			}
 			message("@" + requesterName + " 拾取假人【" + pickerName + "】已上线，开始取货");
 		}
@@ -295,7 +335,8 @@ public final class FetchTask {
 				return;
 			}
 			cargoWait = 0;
-			if (!FakePlayers.mainEmpty(fake)) {
+			boolean bound = cargoName != null && cargoName.equalsIgnoreCase(boundCargo);
+			if (!bound && !FakePlayers.mainEmpty(fake)) {
 				// Carpet 假人同名时会把旧存档（旧背包）加载回来，说明这个名字被占用过
 				FakePlayers.logout(server, fake);
 				fail("生成出货假人【" + cargoName + "】失败，存在重名假人，任务终止");
@@ -345,7 +386,7 @@ public final class FetchTask {
 		if (waitTicks > 0) {
 			waitTicks--;
 			if (waitTicks == 0) {
-				afterOpening(picker, box);
+				beginTaking(picker, box);
 			}
 			return;
 		}
@@ -355,6 +396,8 @@ public final class FetchTask {
 				if (picker.moveTarget() == null || !box.equals(picker.currentBox())) {
 					picker.setMoveTarget(Bot.standPointNear(level, box));
 					picker.setCurrentBox(box);
+					SqBotMod.LOGGER.info("[sq] 拾取假人 {} 前往第 {}/{} 个箱子 {}", pickerName, cursor + 1,
+							boxes.size(), box.toShortString());
 				}
 				if (picker.arrived()) {
 					picker.faceTowards(Vec3.atCenterOf(box));
@@ -366,22 +409,56 @@ public final class FetchTask {
 			case OPENING -> {
 				// 等待开盖动画，由 waitTicks 推进
 			}
+			case TAKING -> takeNextStep(picker, box);
 			default -> {
 			}
 		}
 	}
 
-	private void afterOpening(Bot picker, BlockPos box) {
-		int need = needTotal - gotTotal;
-		ContainerTaker.Result result = ContainerTaker.take(level, box, item, need, picker.inventory(), packMode);
-		gotTotal += result.taken;
-		picker.closeContainer();
+	/**
+	 * 开箱后的取货：每 tick 只推进一个槽位，游戏里能看到逐格往外搬，而不是瞬间搬空。
+	 */
+	private void beginTaking(Bot picker, BlockPos box) {
+		slotCursor = 0;
+		boxTaken = 0;
+		phase = Phase.TAKING;
+		SqBotMod.LOGGER.info("[sq] 已打开箱子 {}，开始逐格取货", box.toShortString());
+	}
 
+	/** 取货主循环：每 tick 推进一个槽位。 */
+	private void takeNextStep(Bot picker, BlockPos box) {
+		if (gotTotal >= needTotal) {
+			finishBox(picker);
+			return;
+		}
+		int need = needTotal - gotTotal;
+		ContainerTaker.Result result = ContainerTaker.takeStep(level, box, item, need, picker.inventory(),
+				packMode, slotCursor, SLOTS_PER_TICK);
+		gotTotal += result.taken;
+		boxTaken += result.taken;
+		slotCursor = result.nextSlot;
+
+		if (result.finished) {
+			finishBox(picker);
+			return;
+		}
+		if (result.taken <= 0) {
+			// 拾取假人背包塞不下了：先腾给出货假人，下一 tick 从同一格继续
+			packIntoBoxes(picker);
+			pendingTransfer = true;
+		}
+	}
+
+	private void finishBox(Bot picker) {
+		BlockPos box = boxes.get(cursor);
+		SqBotMod.LOGGER.info("[sq] 箱子 {} 共取出 {} 个 {}（累计 {}/{}）", box.toShortString(), boxTaken, itemLabel,
+				gotTotal, needTotal);
+		picker.closeContainer();
 		cursor++;
+		slotCursor = 0;
 		phase = Phase.TRAVEL;
 		picker.stopMoving();
 		picker.setCurrentBox(null);
-
 		packIntoBoxes(picker);
 		pendingTransfer = true;
 	}
@@ -445,7 +522,10 @@ public final class FetchTask {
 	}
 
 	/**
-	 * 把拾取假人背包里的东西塞进当前出货假人；假人还没上线或已满需要换人时返回 false，等下一 tick 继续。
+	 * 把拾取假人背包里的东西塞进当前出货假人。每 tick 最多搬几格，
+	 * 假人还没上线、或已满需要换人时返回 false，等下一 tick 继续。
+	 *
+	 * @return true 表示拾取假人背包里已经没有要搬的东西了
 	 */
 	private boolean transferToCargo(Bot picker) {
 		Container source = picker.inventory();
@@ -457,6 +537,8 @@ public final class FetchTask {
 			return false;
 		}
 
+		int budget = TRANSFER_SLOTS_PER_TICK;
+		boolean hasMore = false;
 		for (int slot = 0; slot < source.getContainerSize(); slot++) {
 			ItemStack stack = source.getItem(slot);
 			if (stack.isEmpty()) {
@@ -464,8 +546,12 @@ public final class FetchTask {
 			}
 			boolean target = stack.getItem() == item;
 			boolean box = ShulkerBoxes.isShulkerBox(stack);
-			if (!target && !box) {
+			if (!flushLeftovers && !target && !box) {
 				continue;
+			}
+			if (budget <= 0) {
+				hasMore = true;
+				break;
 			}
 
 			int moved = FakePlayers.insertMain(cargo, stack);
@@ -476,9 +562,18 @@ public final class FetchTask {
 			}
 			stack.shrink(moved);
 			source.setItem(slot, stack.isEmpty() ? ItemStack.EMPTY : stack);
+			budget--;
+			if (!stack.isEmpty()) {
+				hasMore = true;
+				break;
+			}
 		}
 		source.setChanged();
-		return true;
+		if (!hasMore && flushLeftovers) {
+			flushLeftovers = false;
+			SqBotMod.LOGGER.info("[sq] 上次任务的残留物品已全部塞给 {}", cargoName);
+		}
+		return !hasMore;
 	}
 
 	private boolean rotateCargo() {
@@ -508,7 +603,27 @@ public final class FetchTask {
 	// ------------------------------------------------------------------
 
 	private void complete() {
-		message("@" + requesterName + " 拾取完毕");
+		Bot picker = picker();
+		if (picker != null) {
+			picker.closeContainer();
+			picker.stopMoving();
+			picker.setCurrentBox(null);
+		}
+
+		int cargoSlots = 0;
+		ServerPlayer cargo = currentCargo();
+		if (cargo != null) {
+			for (int slot = 0; slot < FakePlayers.MAIN_SLOTS; slot++) {
+				if (!cargo.getInventory().getItem(slot).isEmpty()) {
+					cargoSlots++;
+				}
+			}
+		}
+		long seconds = (System.currentTimeMillis() - startedAt) / 1000L;
+		SqBotMod.LOGGER.info("[sq] 任务完成：{} 需求 {} 个，实际取得 {} 个，出货假人 {} 占用 {} 格，用时 {} 秒",
+				itemLabel, needTotal, gotTotal, cargoName, cargoSlots, seconds);
+
+		message("@" + requesterName + " 拾取完毕" + (cargoName == null ? "" : "，货在【" + cargoName + "】背包里"));
 		phase = Phase.FINISHING;
 		finishTicks = 60;
 	}

@@ -11,10 +11,10 @@ import com.sqbot.SqBotMod;
 import com.sqbot.util.Json;
 
 /**
- * 玩家 -> 专属拾取假人名字 的绑定（config/sqbot/sq_bindings.json）。
+ * 玩家 -> 专属出货假人名字 的绑定（config/sqbot/sq_bindings.json）。
  *
- * <p>绑定了专属假人的玩家，发起的拾取任务都由自己绑定的假人去开箱；
- * 未绑定的玩家统一使用默认的 sqbot。绑定关系会写进 json，重启不丢。</p>
+ * <p>取货固定由常驻拾取假人 sqbot 完成；绑定了专属假人的玩家，取到的货装进自己绑定的假人，
+ * 没绑定的玩家装进默认的 bot1、bot2……。绑定关系会写进 json，重启不丢。</p>
  */
 public final class BindingStore {
 	public static final String DEFAULT_PICKER = "sqbot";
@@ -26,6 +26,13 @@ public final class BindingStore {
 
 	public static Path file() {
 		return Json.configFile("sq_bindings.json");
+	}
+
+	/**
+	 * 玩家绑定的专属出货假人名字；没绑定返回 null（用 bot1、bot2……）。
+	 */
+	public static String cargoOf(UUID playerId) {
+		return BINDINGS.get(playerId);
 	}
 
 	public static String pickerOf(UUID playerId) {

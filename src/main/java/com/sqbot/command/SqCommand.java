@@ -106,9 +106,9 @@ public final class SqCommand {
 		entry(source, "/sq stop <玩家名>", "[管理员] 终止指定玩家的任务");
 		entry(source, "/sq stop all", "[管理员] 终止全部玩家的任务");
 
-		section(source, "【专属拾取假人】");
-		entry(source, "/sq add <假人名字>", "只绑定不召唤：之后自己的任务都由这个假人执行，不在线时任务开始会自动用 /player 召唤");
-		entry(source, "/sq add <假人名字> <玩家名>", "[管理员] 代某个玩家绑定专属拾取假人");
+		section(source, "【专属出货假人】");
+		entry(source, "/sq add <假人名字>", "只绑定不召唤：之后自己的任务由 sqbot 取货、装进这个假人，不在线时任务开始会自动用 /player 召唤");
+		entry(source, "/sq add <假人名字> <玩家名>", "[管理员] 代某个玩家绑定专属出货假人");
 
 		section(source, "【仓库区域】");
 		entry(source, "/sq qx <x y z> <x1 y1 z1> <注释>", "[管理员] 圈选拾取区域，两端点坐标都包含，立即写入配置文件");
@@ -124,9 +124,9 @@ public final class SqCommand {
 		entry(source, "/sq help", "显示这份帮助");
 
 		section(source, "【说明】");
-		entry(source, "取货流程", "拾取假人走到箱子旁→播放原版开盖动画→服务端读容器→物品进自己背包");
-		entry(source, "出货假人", "自动召唤 bot1、bot2……，一个装满就下线换下一个，最后一个在「拾取完毕」后 3 秒下线");
-		entry(source, "取货方式", "模组只把货放进假人背包，玩家自己右键假人取（需服务端装 GCA）");
+		entry(source, "取货流程", "常驻拾取假人 sqbot 走到箱子旁→播放原版开盖动画→一 tick 搬一格，逐格把货搬进自己背包");
+		entry(source, "出货假人", "绑定了专属假人就把货装进它；没绑定就自动召唤 bot1、bot2……，一个装满就下线换下一个，最后一个在「拾取完毕」后 3 秒下线");
+		entry(source, "取货方式", "模组只把货放进假人背包，玩家自己右键假人取（需服务端装 GCA 类插件）");
 		return 1;
 	}
 
@@ -216,9 +216,10 @@ public final class SqCommand {
 			return 0;
 		}
 
-		String pickerName = BindingStore.pickerOf(player.getUUID());
+		String cargo = BindingStore.cargoOf(player.getUUID());
+		String cargoLabel = cargo != null ? "你绑定的出货假人【" + cargo + "】" : "出货假人 bot1（装满自动换 bot2、bot3……）";
 		source.sendSuccess(() -> Component.literal("已提交拾取任务：" + label + " × " + amount
-				+ "，由拾取假人【" + pickerName + "】执行"), false);
+				+ "，由拾取假人【sqbot】取货，装进 " + cargoLabel), false);
 		return 1;
 	}
 
@@ -392,7 +393,7 @@ public final class SqCommand {
 			state = "（该假人当前不在线，你下次做任务时会自动用 Carpet 的 /player 召唤它）";
 		}
 		source.sendSuccess(() -> Component.literal("玩家 " + player.getScoreboardName()
-				+ " 的专属拾取假人已绑定为【" + name + "】，之后他的拾取任务都由它执行" + state), true);
+				+ " 的专属出货假人已绑定为【" + name + "】，之后任务由 sqbot 取货、装进它" + state), true);
 		return 1;
 	}
 
