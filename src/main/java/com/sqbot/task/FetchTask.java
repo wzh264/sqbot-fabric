@@ -67,9 +67,6 @@ public final class FetchTask {
 	private static final int TRANSFER_SLOTS_PER_TICK = 4;
 	/** 出货假人名字最多尝试 20 个：bot1…bot20，或绑定名 sf、sf1…sf19。 */
 	private static final int MAX_CARGO_NAMES = 20;
-	/** 出货假人必须离 sqbot 在这个距离内，才允许把物品移交给它（格）。 */
-	private static final double CARGO_NEAR_DISTANCE = 4.0D;
-
 	private final String cargoBase = "bot";
 	/** 取货固定由常驻拾取假人 sqbot 完成。 */
 	private final String pickerName = BotRegistry.SQBOT;
@@ -442,49 +439,32 @@ public final class FetchTask {
 		return cargoBase + (cargoSeq + 1);
 	}
 
-	/** 在线出货假人离 sqbot 的距离（格）；取不到 sqbot 时返回最大值。 */
-	private double distanceToPicker(ServerPlayer cargo) {
-		Bot picker = picker();
-		if (picker == null || cargo == null) {
-			return Double.MAX_VALUE;
-		}
-		return Math.sqrt(cargo.position().distanceToSqr(picker.position()));
-	}
-
-	/**
-	 * 只有「模组自己召唤的、并且就在 sqbot 旁边 4 格内」的出货假人才允许接收物品。
-	 * 玩家自己召唤的同名假人、或者走远了的旧出货假人，一律不碰。
-	 */
-	private boolean isUsableCargo(ServerPlayer cargo) {
-		return cargo != null && !cargo.isRemoved() && FakePlayers.isOwned(cargo)
-				&& distanceToPicker(cargo) <= CARGO_NEAR_DISTANCE;
-	}
-
 	/**
 	 * 发起出货假人的召唤/切换（Carpet 延迟一个 tick 才真正登录，这里只发指令）。
 	 *
-	 * <p>只复用模组自己召唤、并且就在 sqbot 旁边的出货假人；玩家自己召唤的同名假人（不管多远）
-	 * 一律不碰，顺延到下一个名字（sf→sf1→…、bot1→bot2→…）。</p>
+	 * <p>只复用模组自己召唤、并且还有空位的出货假人（里面已有旧物品也继续用；距离不限）；
+	 * 玩家自己召唤的同名假人一律不碰。当前假人再也放不进物品时才顺延到下一个名字
+	 * （sf→sf1→…、bot1→bot2→…）。</p>
 	 */
 	private boolean requestCargo() {
 		Bot picker = picker();
 		while (cargoSeq < MAX_CARGO_NAMES) {
 			String candidate = cargoCandidateName();
-			boolean boundBase = boundCargo != null && cargoSeq == 0;
 			ServerPlayer existing = FakePlayers.find(server, candidate);
 			if (existing != null) {
-				if (boundBase && isUsableCargo(existing)) {
-					// 模组自己召唤的绑定假人还在 sqbot 旁边：直接复用
+				boolean owned = FakePlayers.isOwned(existing);
+				if (owned && FakePlayers.hasRoomFor(existing, item)) {
+					// 模组自己召唤的出货假人还有空位（里面已有旧物品也行、离 sqbot 多远都行）：直接接着装
 					this.cargoName = candidate;
 					this.cargoWait = 1;
-					SqBotMod.LOGGER.info("出货假人【{}】是模组召唤的且就在 sqbot 旁边，直接复用", candidate);
+					SqBotMod.LOGGER.info("出货假人【{}】是模组召唤的且还有空位，直接复用（原有物品：{}）", candidate,
+							FakePlayers.mainEmpty(existing) ? "无" : "有");
 					return true;
 				}
-				boolean owned = FakePlayers.isOwned(existing);
-				SqBotMod.LOGGER.warn("[sq] 出货假人名字 {} 被{}占用，不踢它，顺延到下一个名字", candidate,
-						owned ? "模组召唤但离 sqbot 太远的假人" : "玩家自己召唤的假人");
+				SqBotMod.LOGGER.warn("[sq] 出货假人名字 {} 不可用（{}），不踢它，顺延到下一个名字", candidate,
+						owned ? "模组召唤且已经没有空位" : "玩家自己召唤的假人");
 				message(requesterName + " 出货假人【" + candidate + "】"
-						+ (owned ? "离 sqbot 太远" : "是你自己召唤的假人") + "，不占用它，换个名字继续装");
+						+ (owned ? "已经满了" : "是你自己召唤的假人") + "，不占用它，换个名字继续装");
 				cargoSeq++;
 				cargoName = null;
 				continue;
@@ -504,7 +484,7 @@ public final class FetchTask {
 			}
 			return true;
 		}
-		fail("连续 " + MAX_CARGO_NAMES + " 个出货假人名字都不可用（被玩家自己的假人占用、离 sqbot 太远或存着旧货），任务终止");
+		fail("连续 " + MAX_CARGO_NAMES + " 个出货假人名字都不可用（被玩家自己的假人占用、已经满了或存着旧货），任务终止");
 		return false;
 	}
 
@@ -617,34 +597,23 @@ public final class FetchTask {
 				}
 				FakePlayers.markOwned(fake);
 			}
-			boolean boundBase = boundCargo != null && cargoName != null && cargoName.equalsIgnoreCase(boundCargo);
-			if (!boundBase && !FakePlayers.mainEmpty(fake)) {
-				// 自动名 / 后缀名里存着旧货：不动它的东西，正常下线，换下一个名字
+			boolean hasOldGoods = !FakePlayers.mainEmpty(fake);
+			if (!FakePlayers.hasRoomFor(fake, item)) {
+				// 再也没有空位/堆叠空间：模组自己的假人正常下线（背包存档），换下一个名字
 				FakePlayers.logout(server, fake);
 				FakePlayers.forgetOwned(cargoName);
-				SqBotMod.LOGGER.warn("[sq] 出货假人名字 {} 里还存着旧货，自动改用下一个名字", cargoName);
-				message(requesterName + " 出货假人【" + cargoName + "】里还有旧货，换个名字继续装");
+				SqBotMod.LOGGER.warn("[sq] 出货假人【{}】已经没有空位，正常下线换下一个名字", cargoName);
+				message(requesterName + " 出货假人【" + cargoName + "】已经满了，换下一个名字继续装");
 				cargoName = null;
 				cargoSeq++;
 				requestCargo();
 				return;
 			}
-			if (!isUsableCargo(fake)) {
-				// 是模组召唤的，但已经不在 sqbot 旁边（例如被玩家挪走了）：不远程移交，正常下线换下一个
-				double distance = distanceToPicker(fake);
-				SqBotMod.LOGGER.warn("[sq] 出货假人【{}】不在 sqbot 旁边（距离 {} 格），下线换下一个名字", cargoName,
-						String.format("%.1f", distance));
-				FakePlayers.logout(server, fake);
-				FakePlayers.forgetOwned(cargoName);
-				message(requesterName + " 出货假人【" + cargoName + "】不在 sqbot 旁边，换下一个名字到 sqbot 旁重新召唤");
-				cargoName = null;
-				cargoSeq++;
-				requestCargo();
-				return;
-			}
-			message(requesterName + " 出货假人【" + cargoName + "】已上线，开始收货");
-			SqBotMod.LOGGER.info("出货假人 {} 已上线（模组召唤，sqbot 旁 {} 格）", cargoName,
-					String.format("%.1f", distanceToPicker(fake)));
+			// 只要还有空位就继续用这只假人（里面已有旧物品也继续接着装）
+			message(requesterName + " 出货假人【" + cargoName + "】已上线，开始收货"
+					+ (hasOldGoods ? "（继续使用已有的物品）" : ""));
+			SqBotMod.LOGGER.info("出货假人 {} 已上线（模组召唤；原有物品：{}；还有空位）", cargoName,
+					hasOldGoods ? "有" : "无");
 		}
 
 		if (pendingTransfer) {
@@ -1045,22 +1014,6 @@ public final class FetchTask {
 			requestCargo();
 			return false;
 		}
-		if (distanceToPicker(cargo) > CARGO_NEAR_DISTANCE) {
-			// sqbot 已经走远了：不远程往旧位置塞物品，把自己召唤的旧出货假人正常下线（背包存档），
-			// 换下一个名字在 sqbot 旁边重新召唤。
-			SqBotMod.LOGGER.warn("[sq] 出货假人【{}】离 sqbot 有 {} 格，拒绝远程移交；下线换下一个名字到 sqbot 旁",
-					cargoName, String.format("%.1f", distanceToPicker(cargo)));
-			message(requesterName + " 出货假人【" + cargoName + "】离 sqbot 太远，不会远程把物品塞过去；换下一个名字到 sqbot 旁边继续装");
-			logoutCargo();
-			if (++rotateCount > 200) {
-				fail("出货假人已连续换人 200 次仍未把物品放下，任务终止");
-				return false;
-			}
-			cargoSeq++;
-			requestCargo();
-			return false;
-		}
-
 		int budget = TRANSFER_SLOTS_PER_TICK;
 		boolean hasMore = false;
 		for (int slot = 0; slot < source.getContainerSize(); slot++) {

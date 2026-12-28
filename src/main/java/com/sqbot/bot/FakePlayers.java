@@ -11,6 +11,7 @@ import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.player.Inventory;
+import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.phys.Vec3;
 
@@ -130,6 +131,27 @@ public final class FakePlayers {
 			}
 		}
 		return true;
+	}
+
+	/**
+	 * 这只假人的主背包还能不能至少再放进一个 {@code item}：
+	 * 有空槽位，或者有同类物品的未满堆叠。
+	 */
+	public static boolean hasRoomFor(ServerPlayer fake, Item item) {
+		if (fake == null || item == null) {
+			return false;
+		}
+		Inventory inventory = fake.getInventory();
+		for (int slot = 0; slot < MAIN_SLOTS; slot++) {
+			ItemStack stack = inventory.getItem(slot);
+			if (stack.isEmpty()) {
+				return true;
+			}
+			if (stack.getItem() == item && stack.getCount() < Math.max(1, stack.getMaxStackSize())) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	/**
