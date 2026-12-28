@@ -122,6 +122,7 @@ public final class SqCommand {
 		CommandSourceStack source = context.getSource();
 
 		header(source, "SQ Bot —— 仓库拾取假人（所有假人都用 Carpet 的 /player 指令召唤）");
+		entry(source, "版本", "服务端当前运行 sqbot " + com.sqbot.SqBotMod.VERSION);
 
 		section(source, "【取货任务】");
 		entry(source, "/sq <物品> <数量>", "发起拾取任务，物品直接写名字：不死图腾、钻石、橡木木板都行，也可以写 totem_of_undying");
@@ -573,8 +574,21 @@ public final class SqCommand {
 
 		ServerPlayer viewer = source.getPlayer();
 		RegionOutline.start(level, region, viewer, seconds);
-		source.sendSuccess(() -> Component.literal("已用红色粒子画出区域 #" + index + " 的边框，"
-				+ seconds + " 秒后消失（只是粒子，箱子不会被打开或改动）"), false);
+		if (viewer == null) {
+			source.sendSuccess(() -> Component.literal("已用红色粒子画出区域 #" + index + " 的边框，"
+					+ seconds + " 秒后消失（只是粒子，箱子不会被打开或改动）"), false);
+			return 1;
+		}
+		double distance = RegionOutline.distance(viewer, region);
+		if (distance > RegionOutline.MAX_VISIBLE_DISTANCE) {
+			source.sendSuccess(() -> Component.literal("区域 #" + index + " 的边框已经记下了，但你离它有 "
+					+ (int) distance + " 格。原版客户端对单发粒子的距离上限是 512 格，超过就收不到；"
+					+ "走到 512 格以内它会自动出现（" + seconds + " 秒内有效）"), false);
+		} else {
+			source.sendSuccess(() -> Component.literal("已画出区域 #" + index + " 的红色边框（距离 "
+					+ (int) distance + " 格，" + seconds + " 秒后消失，共 12 条棱）。"
+					+ "只是粒子，箱子不会被打开或改动"), false);
+		}
 		return 1;
 	}
 
