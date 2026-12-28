@@ -4,36 +4,29 @@ import com.sqbot.item.ItemStacks;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
-import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.Container;
-import net.minecraft.world.SimpleContainer;
-import net.minecraft.world.entity.ContainerUser;
-import net.minecraft.world.entity.EntitySpawnReason;
-import net.minecraft.world.entity.EntityTypes;
-import net.minecraft.world.entity.LivingEntity;
-import net.minecraft.world.entity.decoration.Mannequin;
+import net.minecraft.world.entity.player.Inventory;
+import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.block.entity.BlockEntity;
-import net.minecraft.world.level.block.entity.ContainerOpenersCounter;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.Vec3;
 
 /**
- * 一个假人：原版 MANNEQUIN 实体（人形模型）+ 自带背包 + 简易直线移动。
+ * 一个假人的运行期封装：底层是 Carpet 假人玩家（{@link ServerPlayer}），
+ * 这里只额外提供背包视图、直线移动和开箱动画。
  *
- * <p>假人实现 {@link ContainerUser}，所以调用容器的 startOpen/stopOpen
- * 就能让客户端播放原版开盖动画，不需要伪造 ServerPlayer。</p>
+ * <p>因为底层就是玩家，调用容器的 {@code startOpen(player)} 直接就能播放原版开盖动画。</p>
  */
-public final class Bot implements ContainerUser {
+public final class Bot {
 	private static final double SPEED_PER_TICK = 0.34D;
 	private static final double ARRIVE_DISTANCE = 0.8D;
 	private static final int STUCK_LIMIT = 80;
 
-	private final String name;
-	private final ServerLevel level;
-	private final Mannequin entity;
-	private final SimpleContainer inventory;
+	private final ServerPlayer player;
+	private final Container inventory;
 
 	private BlockPos moveTarget;
 	private boolean arrived;
@@ -42,37 +35,30 @@ public final class Bot implements ContainerUser {
 	private BlockPos currentBox;
 	private BlockPos openedPos;
 	private int openTicks;
+	private long lastChunk = Long.MIN_VALUE;
 
-	private Bot(String name, ServerLevel level, Mannequin entity, int slots) {
-		this.name = name;
-		this.level = level;
-		this.entity = entity;
-		this.inventory = new SimpleContainer(slots);
+	private Bot(ServerPlayer player) {
+		this.player = player;
+		this.inventory = new MainInventory(player.getInventory());
+		player.setNoGravity(true);
+		player.fallDistance = 0.0D;
+		player.setDeltaMovement(Vec3.ZERO);
 	}
 
-	public static Bot spawn(String name, ServerLevel level, Vec3 pos, int slots) {
-		Mannequin mannequin = EntityTypes.MANNEQUIN.create(level, EntitySpawnReason.COMMAND);
-		if (mannequin == null) {
-			return null;
-		}
-		mannequin.setPos(pos.x, pos.y, pos.z);
-		mannequin.setCustomName(Component.literal(name));
-		mannequin.setCustomNameVisible(true);
-		mannequin.setPermanentlyInvulnerable(true);
-		mannequin.setNoGravity(true);
-		mannequin.setSilent(true);
-		if (!level.addFreshEntity(mannequin)) {
-			return null;
-		}
-		return new Bot(name, level, mannequin, slots);
+	public static Bot of(ServerPlayer player) {
+		return player == null ? null : new Bot(player);
 	}
 
 	public String name() {
-		return name;
+		return player.getScoreboardName();
 	}
 
-	public Mannequin entity() {
-		return entity;
+	public ServerPlayer player() {
+		return player;
+	}
+
+	public ServerLevel level() {
+		return (ServerLevel) player.level();
 	}
 
 	public Container inventory() {
@@ -80,18 +66,11 @@ public final class Bot implements ContainerUser {
 	}
 
 	public boolean isAlive() {
-		return entity != null && !entity.isRemoved();
-	}
-
-	public void discard() {
-		closeContainer();
-		if (entity != null && !entity.isRemoved()) {
-			entity.discard();
-		}
+		return player != null && !player.isRemoved() && player.isAlive();
 	}
 
 	public Vec3 position() {
-		return new Vec3(entity.getX(), entity.getY(), entity.getZ());
+		return player.position();
 	}
 
 	// ------------------------------------------------------------------
@@ -130,6 +109,7 @@ public final class Bot implements ContainerUser {
 		if (!isAlive()) {
 			return;
 		}
+		player.setDeltaMovement(Vec3.ZERO);
 		if (openTicks > 0) {
 			openTicks--;
 			if (openTicks == 0) {
@@ -148,7 +128,7 @@ public final class Bot implements ContainerUser {
 		double distance = current.distanceTo(target);
 
 		if (distance <= ARRIVE_DISTANCE) {
-			entity.setPos(target.x, target.y, target.z);
+			applyPos(target);
 			arrived = true;
 			return;
 		}
@@ -166,22 +146,46 @@ public final class Bot implements ContainerUser {
 				stuckTicks++;
 				if (stuckTicks > STUCK_LIMIT) {
 					// 兜底：直接落到目标点，避免假人永久卡住
-					entity.setPos(target.x, target.y, target.z);
+					applyPos(target);
 					arrived = true;
 				}
 				return;
 			}
 		}
 
-		entity.setPos(next.x, next.y, next.z);
+		applyPos(next);
 		float yaw = (float) Math.toDegrees(Math.atan2(-direction.x, direction.z));
-		entity.setYRot(yaw);
-		entity.setYHeadRot(yaw);
+		setRotation(yaw);
+	}
+
+	/**
+	 * 直接把假人挪到目标位置。走的是玩家实体，位置变化会被客户端追踪同步。
+	 */
+	private void applyPos(Vec3 pos) {
+		player.setPos(pos.x, pos.y, pos.z);
+		player.setDeltaMovement(Vec3.ZERO);
+		player.fallDistance = 0.0D;
+		syncChunk();
+	}
+
+	private void syncChunk() {
+		BlockPos pos = player.blockPosition();
+		long chunk = ((long) (pos.getX() >> 4) << 32) ^ ((pos.getZ() >> 4) & 0xFFFFFFFFL);
+		if (chunk != lastChunk) {
+			lastChunk = chunk;
+			level().getChunkSource().move(player);
+		}
+	}
+
+	private void setRotation(float yaw) {
+		player.setYRot(yaw);
+		player.setYHeadRot(yaw);
+		player.setYBodyRot(yaw);
 	}
 
 	private boolean isBlocked(BlockPos pos) {
-		BlockState state = level.getBlockState(pos);
-		return !state.getCollisionShape(level, pos).isEmpty();
+		BlockState state = player.level().getBlockState(pos);
+		return !state.getCollisionShape(player.level(), pos).isEmpty();
 	}
 
 	/**
@@ -194,9 +198,7 @@ public final class Bot implements ContainerUser {
 			return;
 		}
 		direction = direction.normalize();
-		float yaw = (float) Math.toDegrees(Math.atan2(-direction.x, direction.z));
-		entity.setYRot(yaw);
-		entity.setYHeadRot(yaw);
+		setRotation((float) Math.toDegrees(Math.atan2(-direction.x, direction.z)));
 	}
 
 	/**
@@ -229,12 +231,13 @@ public final class Bot implements ContainerUser {
 
 	public void openContainerAt(BlockPos pos) {
 		closeContainer();
+		ServerLevel level = level();
 		if (!level.isLoaded(pos)) {
 			return;
 		}
 		BlockEntity blockEntity = level.getBlockEntity(pos);
 		if (blockEntity instanceof Container container) {
-			container.startOpen(this);
+			container.startOpen(player);
 			this.openedPos = pos;
 			this.openTicks = 15;
 		}
@@ -247,36 +250,18 @@ public final class Bot implements ContainerUser {
 		BlockPos pos = openedPos;
 		openedPos = null;
 		openTicks = 0;
+		ServerLevel level = level();
 		if (!level.isLoaded(pos)) {
 			return;
 		}
 		BlockEntity blockEntity = level.getBlockEntity(pos);
 		if (blockEntity instanceof Container container) {
-			container.stopOpen(this);
+			container.stopOpen(player);
 		}
 	}
 
 	// ------------------------------------------------------------------
-	// ContainerUser
-	// ------------------------------------------------------------------
-
-	@Override
-	public boolean hasContainerOpen(ContainerOpenersCounter counter, BlockPos pos) {
-		return false;
-	}
-
-	@Override
-	public double getContainerInteractionRange() {
-		return 4.0D;
-	}
-
-	@Override
-	public LivingEntity getLivingEntity() {
-		return entity;
-	}
-
-	// ------------------------------------------------------------------
-	// 背包
+	// 背包（只暴露主背包 0-35 格）
 	// ------------------------------------------------------------------
 
 	public int insert(ItemStack stack) {
@@ -290,5 +275,80 @@ public final class Bot implements ContainerUser {
 			}
 		}
 		return true;
+	}
+
+	/**
+	 * 清空主背包（不清盔甲和副手）。
+	 */
+	public void clearInventory() {
+		for (int slot = 0; slot < FakePlayers.MAIN_SLOTS; slot++) {
+			player.getInventory().setItem(slot, ItemStack.EMPTY);
+		}
+		player.getInventory().setChanged();
+	}
+
+	private static final class MainInventory implements Container {
+		private final Inventory backing;
+
+		MainInventory(Inventory backing) {
+			this.backing = backing;
+		}
+
+		@Override
+		public int getContainerSize() {
+			return FakePlayers.MAIN_SLOTS;
+		}
+
+		@Override
+		public boolean isEmpty() {
+			for (int slot = 0; slot < FakePlayers.MAIN_SLOTS; slot++) {
+				if (!backing.getItem(slot).isEmpty()) {
+					return false;
+				}
+			}
+			return true;
+		}
+
+		@Override
+		public ItemStack getItem(int slot) {
+			return backing.getItem(slot);
+		}
+
+		@Override
+		public ItemStack removeItem(int slot, int amount) {
+			return backing.removeItem(slot, amount);
+		}
+
+		@Override
+		public ItemStack removeItemNoUpdate(int slot) {
+			return backing.removeItemNoUpdate(slot);
+		}
+
+		@Override
+		public void setItem(int slot, ItemStack stack) {
+			backing.setItem(slot, stack);
+		}
+
+		@Override
+		public void setChanged() {
+			backing.setChanged();
+		}
+
+		@Override
+		public void clearContent() {
+			for (int slot = 0; slot < FakePlayers.MAIN_SLOTS; slot++) {
+				backing.setItem(slot, ItemStack.EMPTY);
+			}
+		}
+
+		@Override
+		public boolean stillValid(Player player) {
+			return true;
+		}
+
+		@Override
+		public int getMaxStackSize() {
+			return backing.getMaxStackSize();
+		}
 	}
 }

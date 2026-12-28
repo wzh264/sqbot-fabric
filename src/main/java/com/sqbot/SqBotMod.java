@@ -1,6 +1,5 @@
 package com.sqbot;
 
-import com.sqbot.bot.BotInteractions;
 import com.sqbot.command.SqCommand;
 import com.sqbot.config.BindingStore;
 import com.sqbot.region.RegionStore;
@@ -41,7 +40,6 @@ public final class SqBotMod implements ModInitializer {
 		});
 
 		ServerTickEvents.END_SERVER_TICK.register(FetchManager::tick);
-		BotInteractions.register();
 
 		CommandRegistrationCallback.EVENT.register((dispatcher, buildContext, selection) -> SqCommand.register(dispatcher));
 

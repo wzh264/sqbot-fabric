@@ -8,6 +8,7 @@ import com.mojang.brigadier.arguments.IntegerArgumentType;
 import com.mojang.brigadier.arguments.StringArgumentType;
 import com.sqbot.bot.Bot;
 import com.sqbot.bot.BotRegistry;
+import com.sqbot.bot.FakePlayers;
 import com.sqbot.config.BindingStore;
 import com.sqbot.region.RegionStore;
 import com.sqbot.region.WarehouseRegion;
@@ -157,7 +158,7 @@ public final class SqCommand {
 	}
 
 	/**
-	 * 给玩家绑定专属拾取假人；假人不存在就在玩家脚下召唤一个同名的常驻假人。
+	 * 给玩家绑定专属拾取假人：只记名字，不召唤。假人第一次被用到时（或管理员 /sq spawn）才通过 Carpet 召唤。
 	 */
 	private static int bind(com.mojang.brigadier.context.CommandContext<CommandSourceStack> context,
 			ServerPlayer player, String name) {
@@ -166,21 +167,21 @@ public final class SqCommand {
 			source.sendFailure(Component.literal("假人名字不合法：只能用字母、数字、下划线，长度 1-16，且不能叫 sqbot"));
 			return 0;
 		}
-
-		Bot bot = BotRegistry.get(name);
-		if (bot == null || !bot.isAlive()) {
-			bot = BotRegistry.spawnNamed(name, player.level(), player.position());
-			if (bot == null) {
-				source.sendFailure(Component.literal("召唤专属拾取假人【" + name + "】失败"));
-				return 0;
-			}
-		}
 		if (!BindingStore.set(player.getUUID(), name)) {
 			source.sendFailure(Component.literal("绑定失败"));
 			return 0;
 		}
+
+		String state;
+		if (BotRegistry.exists(name)) {
+			state = "（该假人当前在线）";
+		} else if (BotRegistry.isPending(name)) {
+			state = "（正在召唤中）";
+		} else {
+			state = "（该假人当前不在线，你下次做任务时会自动用 Carpet 的 /player 召唤它）";
+		}
 		source.sendSuccess(() -> Component.literal("玩家 " + player.getScoreboardName()
-				+ " 的专属拾取假人已绑定为【" + name + "】，之后他的拾取任务都由它执行"), true);
+				+ " 的专属拾取假人已绑定为【" + name + "】，之后他的拾取任务都由它执行" + state), true);
 		return 1;
 	}
 
@@ -265,30 +266,14 @@ public final class SqCommand {
 			throws com.mojang.brigadier.exceptions.CommandSyntaxException {
 		CommandSourceStack source = context.getSource();
 		ServerPlayer player = source.getPlayerOrException();
-		ServerLevel level = player.level();
-
-		Bot bot = BotRegistry.spawnSqbot(level, player.position());
-		if (bot == null) {
-			source.sendFailure(Component.literal("sqbot 召唤失败"));
-			return 0;
-		}
-		source.sendSuccess(() -> Component.literal("已在当前位置召唤常驻拾取假人 sqbot"), true);
-		return 1;
+		return spawnNamedAt(context, BotRegistry.SQBOT, player.level(), player.position());
 	}
 
 	private static int spawnSqbotAt(com.mojang.brigadier.context.CommandContext<CommandSourceStack> context) {
 		CommandSourceStack source = context.getSource();
-		ServerLevel level = source.getLevel();
 		BlockPos pos = BlockPosArgument.getBlockPos(context, "pos");
-
-		Bot bot = BotRegistry.spawnSqbot(level, new net.minecraft.world.phys.Vec3(
+		return spawnNamedAt(context, BotRegistry.SQBOT, source.getLevel(), new net.minecraft.world.phys.Vec3(
 				pos.getX() + 0.5D, pos.getY(), pos.getZ() + 0.5D));
-		if (bot == null) {
-			source.sendFailure(Component.literal("sqbot 召唤失败"));
-			return 0;
-		}
-		source.sendSuccess(() -> Component.literal("已在 " + pos.toShortString() + " 召唤常驻拾取假人 sqbot"), true);
-		return 1;
 	}
 
 	private static int spawnNamedHere(com.mojang.brigadier.context.CommandContext<CommandSourceStack> context)
@@ -313,13 +298,14 @@ public final class SqCommand {
 			source.sendFailure(Component.literal("假人名字不合法：只能用字母、数字、下划线，长度 1-16"));
 			return 0;
 		}
-		Bot bot = BotRegistry.spawnNamed(name, level, pos);
-		if (bot == null) {
-			source.sendFailure(Component.literal("召唤常驻拾取假人【" + name + "】失败"));
+		if (!FakePlayers.available(source.getServer())) {
+			source.sendFailure(Component.literal("服务端没有 Carpet（缺少 /player 指令），无法召唤假人"));
 			return 0;
 		}
-		source.sendSuccess(() -> Component.literal("已在 " + (int) pos.x + ", " + (int) pos.y + ", " + (int) pos.z
-				+ " 召唤常驻拾取假人【" + name + "】"), true);
+		BotRegistry.request(name, level, pos, source.getPlayer());
+		String where = (int) pos.x + ", " + (int) pos.y + ", " + (int) pos.z;
+		source.sendSuccess(() -> Component.literal("正在用 Carpet 的 /player 指令在 " + where
+				+ " 召唤常驻拾取假人【" + name + "】，上线后会收到提示"), true);
 		return 1;
 	}
 

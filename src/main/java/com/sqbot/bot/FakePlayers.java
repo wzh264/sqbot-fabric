@@ -11,16 +11,17 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.phys.Vec3;
 
 /**
- * 出货假人：真正的 Carpet 假人玩家，用 Carpet 的 /player 指令召唤和下线。
+ * Carpet 假人工具：本模组的所有假人（常驻拾取假人、专属拾取假人、出货假人）都是 Carpet 假人玩家，
+ * 一律用 Carpet 的 {@code /player <名字> spawn} 召唤、用正常登出下线，不自己造实体。
  *
  * <p>物品只往假人主背包（0-35 格）放，不碰盔甲和副手。假人下线时走正常登出流程，
  * 背包会存进 playerdata，所以物品留在假人身上，不会消失。</p>
  */
-public final class CargoBots {
+public final class FakePlayers {
 	/** 主背包格数，不含盔甲和副手。 */
 	public static final int MAIN_SLOTS = 36;
 
-	private CargoBots() {
+	private FakePlayers() {
 	}
 
 	/**
@@ -31,7 +32,7 @@ public final class CargoBots {
 	}
 
 	/**
-	 * 按名字找在线假人。Carpet 会把首字母大写（bot1 → Bot1），所以这里忽略大小写。
+	 * 按名字找在线假人。Carpet 会把首字母大写（sqbot → Sqbot），所以这里忽略大小写。
 	 */
 	public static ServerPlayer find(MinecraftServer server, String name) {
 		if (server == null || name == null) {
@@ -56,7 +57,13 @@ public final class CargoBots {
 				.withLevel(level)
 				.withPosition(pos)
 				.withSuppressedOutput();
-		server.getCommands().performPrefixedCommand(source, "player " + name + " spawn");
+		try {
+			server.getCommands().performPrefixedCommand(source, "player " + name + " spawn");
+		} catch (Throwable throwable) {
+			// 离线服务器上 Carpet 会去 Mojang 查档案，查不到就抛 404；假人照样能登录，这里只记一笔。
+			com.sqbot.SqBotMod.LOGGER.warn("召唤假人 {} 时 Carpet 抛了异常（离线服务器查不到正版档案属正常）：{}",
+					name, throwable.toString());
+		}
 	}
 
 	/**
@@ -67,7 +74,7 @@ public final class CargoBots {
 			return;
 		}
 		try {
-			fake.connection.onDisconnect(new DisconnectionDetails(Component.literal("SQ Bot: 出货完成")));
+			fake.connection.onDisconnect(new DisconnectionDetails(Component.literal("SQ Bot: 下线")));
 		} catch (Throwable throwable) {
 			server.getPlayerList().remove(fake);
 		}
@@ -84,7 +91,7 @@ public final class CargoBots {
 	}
 
 	/**
-	 * 把物品放进出货假人的主背包，返回实际放入数量。
+	 * 把物品放进假人的主背包，返回实际放入数量。
 	 */
 	public static int insertMain(ServerPlayer fake, ItemStack stack) {
 		if (stack.isEmpty()) {

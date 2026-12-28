@@ -86,6 +86,8 @@ public final class FetchManager {
 	}
 
 	public static void tick(MinecraftServer server) {
+		BotRegistry.tick(server);
+
 		for (Bot bot : new ArrayList<>(BotRegistry.all())) {
 			bot.tick();
 		}
