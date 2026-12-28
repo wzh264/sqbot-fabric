@@ -15,6 +15,7 @@ import com.sqbot.container.ContainerScanner;
 import com.sqbot.region.RegionStore;
 import com.sqbot.region.WarehouseRegion;
 import com.sqbot.task.FetchManager;
+import com.sqbot.util.Text;
 
 import net.minecraft.ChatFormatting;
 import net.minecraft.commands.CommandSourceStack;
@@ -237,7 +238,7 @@ public final class SqCommand {
 
 		String cargo = BindingStore.cargoOf(player.getUUID());
 		String cargoLabel = cargo != null ? "你绑定的出货假人【" + cargo + "】" : "出货假人 bot1（装满自动换 bot2、bot3……）";
-		source.sendSuccess(() -> Component.literal("已提交拾取任务：" + label + " × " + amount
+		source.sendSuccess(() -> Text.styled("已提交拾取任务：" + Text.green(label + " × " + amount)
 				+ "，由拾取假人【sqbot】取货，装进 " + cargoLabel), false);
 		return 1;
 	}
@@ -721,34 +722,32 @@ public final class SqCommand {
 		source.sendSuccess(() -> Component.literal(allowedText)
 				.withStyle(allowed ? ChatFormatting.GREEN : ChatFormatting.RED), false);
 
-		java.util.Map<String, Integer> counts = new java.util.LinkedHashMap<>();
+		java.util.Map<Item, Integer> counts = new java.util.LinkedHashMap<>();
 		for (int slot = 0; slot < container.getContainerSize(); slot++) {
 			net.minecraft.world.item.ItemStack stack = container.getItem(slot);
 			if (stack.isEmpty()) {
 				continue;
 			}
-			Identifier id = BuiltInRegistries.ITEM.getKey(stack.getItem());
-			String name = id == null ? stack.getHoverName().getString() : id.toString();
-			counts.merge(name, stack.getCount(), Integer::sum);
+			counts.merge(stack.getItem(), stack.getCount(), Integer::sum);
 		}
 		if (counts.isEmpty()) {
 			source.sendSuccess(() -> Component.literal("  物品：这个容器是空的").withStyle(ChatFormatting.GRAY), false);
 		} else {
-			StringBuilder items = new StringBuilder("  物品：");
+			net.minecraft.network.chat.MutableComponent items = Component.literal("  物品：")
+					.withStyle(ChatFormatting.WHITE);
 			int shown = 0;
-			for (java.util.Map.Entry<String, Integer> entry : counts.entrySet()) {
+			for (java.util.Map.Entry<Item, Integer> entry : counts.entrySet()) {
 				if (shown >= 8) {
-					items.append(" …");
+					items.append(Component.literal(" …").withStyle(ChatFormatting.WHITE));
 					break;
 				}
 				if (shown > 0) {
-					items.append("、");
+					items.append(Component.literal("、").withStyle(ChatFormatting.WHITE));
 				}
-				items.append(entry.getKey()).append(" ×").append(entry.getValue());
+				items.append(Text.styled(Text.green(displayName(entry.getKey()) + " ×" + entry.getValue())));
 				shown++;
 			}
-			String text = items.toString();
-			source.sendSuccess(() -> Component.literal(text).withStyle(ChatFormatting.WHITE), false);
+			source.sendSuccess(() -> items, false);
 		}
 		return 1;
 	}
@@ -842,7 +841,7 @@ public final class SqCommand {
 		String label = displayName(target);
 		FetchManager.submitConsole(source.getServer(), source.getLevel(), target,
 				label, amount);
-		source.sendSuccess(() -> Component.literal("已提交控制台调试任务：" + label + " × " + amount), true);
+		source.sendSuccess(() -> Text.styled("已提交控制台调试任务：" + Text.green(label + " × " + amount)), true);
 		return 1;
 	}
 

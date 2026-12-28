@@ -18,6 +18,7 @@ import com.sqbot.item.ItemStacks;
 import com.sqbot.item.PackingRules;
 import com.sqbot.item.ShulkerBoxes;
 import com.sqbot.region.RegionStore;
+import com.sqbot.util.Text;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -395,18 +396,19 @@ public final class FetchTask {
 
 		if (boxes.isEmpty()) {
 			if (ignoredItems > 0) {
-				fail("区域内箱子/木桶/潜影盒里没有 " + itemLabel + "，但另外 " + ignoredContainers + " 个被跳过的容器（漏斗、发射器、投掷器、熔炉等）里有 "
-						+ ignoredItems + " 个；这些容器不在白名单里，要取的话得先让管理员放开");
+				fail("区域内箱子/木桶/潜影盒里没有 " + Text.green(itemLabel) + "，但另外 " + ignoredContainers
+						+ " 个被跳过的容器（漏斗、发射器、投掷器、熔炉等）里有 " + Text.green(ignoredItems + " 个")
+						+ "；这些容器不在白名单里，要取的话得先让管理员放开");
 			} else {
-				fail("区域内没有找到 " + itemLabel + "，任务终止");
+				fail("区域内没有找到 " + Text.green(itemLabel) + "，任务终止");
 			}
 			return;
 		}
 		if (estimated < needTotal) {
 			String hint = ignoredItems > 0
-					? "；另外 " + ignoredContainers + " 个被跳过的容器里还有 " + ignoredItems + " 个"
+					? "；另外 " + ignoredContainers + " 个被跳过的容器里还有 " + Text.green(ignoredItems + " 个")
 					: "";
-			fail("区域内 " + itemLabel + " 数量不足，预计只有 " + estimated + " 个" + hint + "，任务终止");
+			fail("区域内 " + Text.green(itemLabel) + " 数量不足，预计只有 " + Text.green(estimated + " 个") + hint + "，任务终止");
 			return;
 		}
 
@@ -497,8 +499,8 @@ public final class FetchTask {
 			if (gotTotal <= 0) {
 				message(requesterName + " 先召唤出货假人【" + candidate + "】，把拾取假人背包里的东西倒出来");
 			} else {
-				message(requesterName + " 已取出 " + gotTotal + " 个 " + itemLabel + "，现在召唤出货假人【" + candidate
-						+ "】来收货");
+				message(requesterName + " 已取出 " + Text.green(gotTotal + " 个 " + itemLabel) + "，现在召唤出货假人【"
+						+ candidate + "】来收货");
 			}
 			return true;
 		}
@@ -667,7 +669,7 @@ public final class FetchTask {
 		}
 
 		if (cursor >= boxes.size()) {
-			fail("区域内 " + itemLabel + " 已取完，实际取得 " + gotTotal + " 个");
+			fail("区域内 " + Text.green(itemLabel) + " 已取完，实际取得 " + Text.green(gotTotal + " 个"));
 			return;
 		}
 
@@ -710,7 +712,7 @@ public final class FetchTask {
 						cursor++;
 						if (cursor >= boxes.size()) {
 							fail("区域内剩余的箱子都走不到（被挡住或没有可站的位置；不会自动瞬移，可先把 sqbot 带到仓库旁），实际取得 "
-									+ gotTotal + " 个 " + itemLabel);
+									+ Text.green(gotTotal + " 个 " + itemLabel));
 						}
 						return;
 					}
@@ -728,7 +730,7 @@ public final class FetchTask {
 						cursor++;
 						if (cursor >= boxes.size()) {
 							fail("区域内剩余的箱子都走不到（被挡住或没有可站的位置；不会自动瞬移，可先把 sqbot 带到仓库旁），实际取得 "
-									+ gotTotal + " 个 " + itemLabel);
+									+ Text.green(gotTotal + " 个 " + itemLabel));
 						}
 						return;
 					}
@@ -839,7 +841,7 @@ public final class FetchTask {
 			// 真的塞不进去了：先把散件装盒，再看看背包里是不是有上次任务的东西挡着
 			packIntoBoxes(picker);
 			if (picker.isEmpty()) {
-				fail("拾取假人【" + pickerName + "】背包已满，装不进 " + itemLabel + "，任务终止");
+				fail("拾取假人【" + pickerName + "】背包已满，装不进 " + Text.green(itemLabel) + "，任务终止");
 				return;
 			}
 			if (ItemStacks.countWithShulkers(picker.inventory(), item) <= 0) {
@@ -1151,11 +1153,11 @@ public final class FetchTask {
 
 		String packNote = "";
 		if (packMode && packedItems > 0) {
-			packNote = "，其中 " + packedItems + " 个装进了 " + packedBoxes + " 个潜影盒";
+			packNote = "，其中 " + Text.green(packedItems + " 个") + "装进了 " + Text.green(packedBoxes + " 个潜影盒");
 		}
 		String skipNote = skippedBoxes > 0 ? "，中途跳过了 " + skippedBoxes + " 个走不到的箱子" : "";
-		message(requesterName + " 拾取完毕" + (cargoName == null ? "" : "，货在【" + cargoName + "】背包里") + packNote
-				+ skipNote);
+		message(requesterName + " 拾取完毕：" + Text.green(itemLabel + " × " + gotTotal)
+				+ (cargoName == null ? "" : "，货在【" + cargoName + "】背包里") + packNote + skipNote);
 		phase = Phase.FINISHING;
 		finishTicks = 60;
 	}
@@ -1184,11 +1186,11 @@ public final class FetchTask {
 	}
 
 	private void message(String text) {
-		Component component = Component.literal(text);
+		Component component = Text.styled(text);
 		ServerPlayer player = server.getPlayerList().getPlayer(requesterId);
 		if (player != null) {
 			player.sendSystemMessage(component);
 		}
-		SqBotMod.LOGGER.info("[sq] {}", text);
+		SqBotMod.LOGGER.info("[sq] {}", Text.plain(text));
 	}
 }
