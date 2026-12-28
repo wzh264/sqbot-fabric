@@ -79,17 +79,15 @@ public final class SqCommand {
 										.executes(SqCommand::spawnNamedAt))))
 				.then(Commands.literal("debug")
 						.requires(admin())
-						.then(Commands.argument("item", ItemNameArgument.word())
-								.then(Commands.argument("count", IntegerArgumentType.integer(1))
-										.executes(SqCommand::debugFetch))))
+						.then(Commands.argument("request", StringArgumentType.greedyString())
+										.executes(SqCommand::debugFetch)))
 				.then(Commands.literal("despawn")
 						.requires(admin())
 						.executes(SqCommand::despawnSqbot)
 						.then(Commands.argument("name", StringArgumentType.word())
 								.executes(SqCommand::despawnNamed)))
-				.then(Commands.argument("item", ItemNameArgument.word())
-						.then(Commands.argument("count", IntegerArgumentType.integer(1))
-								.executes(SqCommand::fetch))));
+				.then(Commands.argument("request", StringArgumentType.greedyString())
+								.executes(SqCommand::fetch)));
 	}
 
 	// ------------------------------------------------------------------
@@ -148,20 +146,61 @@ public final class SqCommand {
 		source.sendSuccess(() -> line, false);
 	}
 
+	/**
+	 * 把 "/sq 物品名 数量" 的整行参数拆成「物品名」和「数量」。
+	 *
+	 * <p>数量取最后一个纯数字片段，前面全部算物品名（所以物品名里可以带空格，中文名也能直接用）。
+	 * 拆不出来就返回 null，由调用方提示用法。</p>
+	 */
+	private static String[] splitRequest(String raw) {
+		if (raw == null) {
+			return null;
+		}
+		String text = raw.trim();
+		if (text.isEmpty()) {
+			return null;
+		}
+		String[] tokens = text.split("[\\s\\u3000]+");
+		if (tokens.length < 2) {
+			return null;
+		}
+		int amount;
+		try {
+			amount = Integer.parseInt(tokens[tokens.length - 1]);
+		} catch (NumberFormatException e) {
+			return null;
+		}
+		if (amount <= 0 || amount > 1000000) {
+			return null;
+		}
+		StringBuilder name = new StringBuilder();
+		for (int i = 0; i < tokens.length - 1; i++) {
+			if (i > 0) {
+				name.append(' ');
+			}
+			name.append(tokens[i]);
+		}
+		String itemName = name.toString().trim();
+		if (itemName.isEmpty()) {
+			return null;
+		}
+		return new String[] { itemName, Integer.toString(amount) };
+	}
 	private static int fetch(com.mojang.brigadier.context.CommandContext<CommandSourceStack> context)
 			throws com.mojang.brigadier.exceptions.CommandSyntaxException {
 		CommandSourceStack source = context.getSource();
 		ServerPlayer player = source.getPlayerOrException();
-		String raw = StringArgumentType.getString(context, "item");
-		int amount = IntegerArgumentType.getInteger(context, "count");
-
-		Item item = resolveItem(raw);
-		if (item == null) {
-			source.sendFailure(Component.literal("未知物品：" + raw));
+		String[] parts = splitRequest(StringArgumentType.getString(context, "request"));
+		if (parts == null) {
+			source.sendFailure(Component.literal("用法：/sq <物品> <数量>，例如 /sq 不死图腾 64"));
 			return 0;
 		}
-		if (amount <= 0) {
-			source.sendFailure(Component.literal("数量必须大于 0"));
+		String itemText = parts[0];
+		int amount = Integer.parseInt(parts[1]);
+
+		Item item = resolveItem(itemText);
+		if (item == null) {
+			source.sendFailure(Component.literal("未知物品：" + itemText));
 			return 0;
 		}
 		if (FetchManager.hasTask(player.getUUID())) {
@@ -170,7 +209,7 @@ public final class SqCommand {
 		}
 
 		Identifier id = BuiltInRegistries.ITEM.getKey(item);
-		String label = id == null ? raw : id.toString();
+		String label = id == null ? itemText : id.toString();
 		boolean queued = FetchManager.submit(source.getServer(), player, item, label, amount);
 		if (!queued) {
 			source.sendFailure(Component.literal("任务提交失败"));
@@ -494,18 +533,23 @@ public final class SqCommand {
 
 	private static int debugFetch(com.mojang.brigadier.context.CommandContext<CommandSourceStack> context) {
 		CommandSourceStack source = context.getSource();
-		String raw = StringArgumentType.getString(context, "item");
-		int amount = IntegerArgumentType.getInteger(context, "count");
+		String[] parts = splitRequest(StringArgumentType.getString(context, "request"));
+		if (parts == null) {
+			source.sendFailure(Component.literal("用法：/sq debug <物品> <数量>，例如 /sq debug 不死图腾 3"));
+			return 0;
+		}
+		String itemText = parts[0];
+		int amount = Integer.parseInt(parts[1]);
 
-		Item target = resolveItem(raw);
+		Item target = resolveItem(itemText);
 		if (target == null) {
-			source.sendFailure(Component.literal("未知物品：" + raw));
+			source.sendFailure(Component.literal("未知物品：" + itemText));
 			return 0;
 		}
 		Identifier key = BuiltInRegistries.ITEM.getKey(target);
 		FetchManager.submitConsole(source.getServer(), source.getLevel(), target,
-				key == null ? raw : key.toString(), amount);
-		source.sendSuccess(() -> Component.literal("已提交控制台调试任务：" + raw + " × " + amount), true);
+				key == null ? itemText : key.toString(), amount);
+		source.sendSuccess(() -> Component.literal("已提交控制台调试任务：" + itemText + " × " + amount), true);
 		return 1;
 	}
 
