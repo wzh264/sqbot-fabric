@@ -13,7 +13,7 @@ Minecraft **26.3 / Fabric**（Loader 0.20.1+，Fabric API 0.170.0+26.3，Java 25
 | 服务端 | Fabric Loader 0.20.1+、Fabric API、**Carpet** |
 | 客户端 | 无（想右键取货就装 GCA） |
 
-服务端没装 Carpet 时，`/sq spawn` 和 `/sq fetch` 都会直接提示「服务端没有 Carpet（缺少 /player 指令）」并终止。
+服务端没装 Carpet 时，`/sq spawn` 和 `/sq <物品> <数量>` 都会直接提示「服务端没有 Carpet（缺少 /player 指令）」并终止。
 
 ## 安装
 
@@ -26,7 +26,7 @@ Minecraft **26.3 / Fabric**（Loader 0.20.1+，Fabric API 0.170.0+26.3，Java 25
 | 指令 | 权限 | 说明 |
 |---|---|---|
 | `/sq` 或 `/sq help` | 所有人 | 显示模组的全部功能与注释（一份分组的指令手册） |
-| `/sq fetch <物品> <数量>` | 玩家 | 发起拾取任务，物品可写 `totem_of_undying` 或 `minecraft:totem_of_undying` |
+| `/sq <物品> <数量>` | 玩家 | 发起拾取任务。物品**直接写名字**：`不死图腾`、`钻石`、`橡木木板`（中文名），或 `totem_of_undying`、`minecraft:totem_of_undying`（英文 id），不带 fetch |
 | `/sq add <假人名字>` | 玩家 | **只绑定**：之后自己的拾取任务都由这个专属假人执行，命令不会召唤它 |
 | `/sq add <假人名字> <玩家名>` | 管理员 | 代某个玩家绑定专属拾取假人 |
 | `/sq stop` | 玩家 | 终止自己的任务，不用填名字 |
@@ -44,7 +44,7 @@ Minecraft **26.3 / Fabric**（Loader 0.20.1+，Fabric API 0.170.0+26.3，Java 25
 ```
 /sq qx 100 60 100 120 65 120 主仓库        # 先圈仓库
 /sq spawn                                  # 召唤默认 sqbot（也可以等任务自动召唤）
-/sq fetch totem_of_undying 64              # 取货
+/sq 不死图腾 64                            # 取货（直接写物品名）
 /sq add sqbot_li                           # 可选：以后自己的任务交给 sqbot_li
 ```
 

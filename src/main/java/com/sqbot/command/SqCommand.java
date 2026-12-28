@@ -6,6 +6,7 @@ import java.util.function.Predicate;
 import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.brigadier.arguments.IntegerArgumentType;
 import com.mojang.brigadier.arguments.StringArgumentType;
+import com.sqbot.SqBotMod;
 import com.sqbot.bot.Bot;
 import com.sqbot.bot.BotRegistry;
 import com.sqbot.bot.FakePlayers;
@@ -41,10 +42,6 @@ public final class SqCommand {
 				.executes(SqCommand::help)
 				.then(Commands.literal("help")
 						.executes(SqCommand::help))
-				.then(Commands.literal("fetch")
-						.then(Commands.argument("item", StringArgumentType.word())
-								.then(Commands.argument("count", IntegerArgumentType.integer(1))
-										.executes(SqCommand::fetch))))
 				.then(Commands.literal("add")
 						.then(Commands.argument("name", StringArgumentType.word())
 								.executes(SqCommand::bindSelf)
@@ -82,14 +79,17 @@ public final class SqCommand {
 										.executes(SqCommand::spawnNamedAt))))
 				.then(Commands.literal("debug")
 						.requires(admin())
-						.then(Commands.argument("item", StringArgumentType.word())
+						.then(Commands.argument("item", ItemNameArgument.word())
 								.then(Commands.argument("count", IntegerArgumentType.integer(1))
 										.executes(SqCommand::debugFetch))))
 				.then(Commands.literal("despawn")
 						.requires(admin())
 						.executes(SqCommand::despawnSqbot)
 						.then(Commands.argument("name", StringArgumentType.word())
-								.executes(SqCommand::despawnNamed))));
+								.executes(SqCommand::despawnNamed)))
+				.then(Commands.argument("item", ItemNameArgument.word())
+						.then(Commands.argument("count", IntegerArgumentType.integer(1))
+								.executes(SqCommand::fetch))));
 	}
 
 	// ------------------------------------------------------------------
@@ -103,7 +103,7 @@ public final class SqCommand {
 		header(source, "SQ Bot —— 仓库拾取假人（所有假人都用 Carpet 的 /player 指令召唤）");
 
 		section(source, "【取货任务】");
-		entry(source, "/sq fetch <物品> <数量>", "发起拾取任务，物品可写 totem_of_undying 或 minecraft:totem_of_undying");
+		entry(source, "/sq <物品> <数量>", "发起拾取任务，物品直接写名字：不死图腾、钻石、橡木木板都行，也可以写 totem_of_undying");
 		entry(source, "/sq stop", "终止自己的拾取任务，不用填名字");
 		entry(source, "/sq stop <玩家名>", "[管理员] 终止指定玩家的任务");
 		entry(source, "/sq stop all", "[管理员] 终止全部玩家的任务");
@@ -122,7 +122,7 @@ public final class SqCommand {
 		entry(source, "/sq despawn [名字]", "[管理员] 让指定常驻拾取假人下线，缺省 sqbot");
 
 		section(source, "【调试】");
-		entry(source, "/sq debug <物品> <数量>", "[管理员] 用控制台身份跑一次任务，不进游戏也能测仓库");
+		entry(source, "/sq debug <物品> <数量>", "[管理员] 用控制台身份跑一次任务，物品写法同上");
 		entry(source, "/sq help", "显示这份帮助");
 
 		section(source, "【说明】");
@@ -183,16 +183,131 @@ public final class SqCommand {
 		return 1;
 	}
 
+	private static final java.util.Map<String, Item> NAME_INDEX = new java.util.HashMap<>();
+	private static final java.util.List<java.util.Map.Entry<String, Item>> CHINESE_NAMES = new java.util.ArrayList<>();
+	private static boolean indexBuilt;
+
+	/**
+	 * 解析玩家输入的物品名：支持中文名、中文名的一部分、英文名、物品 id 短名和完整 id。
+	 */
 	private static Item resolveItem(String raw) {
-		String text = raw.contains(":") ? raw : "minecraft:" + raw;
+		if (raw == null) {
+			return null;
+		}
+		String text = raw.trim();
+		if (text.isEmpty()) {
+			return null;
+		}
+
+		if (!text.contains(":")) {
+			Identifier plain = Identifier.tryParse("minecraft:" + text);
+			if (plain != null && BuiltInRegistries.ITEM.containsKey(plain)) {
+				return BuiltInRegistries.ITEM.getValue(plain);
+			}
+		}
 		Identifier id = Identifier.tryParse(text);
-		if (id == null) {
+		if (id != null && BuiltInRegistries.ITEM.containsKey(id)) {
+			return BuiltInRegistries.ITEM.getValue(id);
+		}
+
+		ensureItemIndex();
+		String key = normalize(text);
+		Item exact = NAME_INDEX.get(key);
+		if (exact != null) {
+			return exact;
+		}
+		return fuzzyMatch(key);
+	}
+
+	private static void ensureItemIndex() {
+		if (indexBuilt) {
+			return;
+		}
+		indexBuilt = true;
+		java.util.Map<String, String> chinese = loadChineseNames();
+		for (Item item : BuiltInRegistries.ITEM) {
+			Identifier id = BuiltInRegistries.ITEM.getKey(item);
+			if (id == null) {
+				continue;
+			}
+			registerName(id.getPath(), item, false);
+			String translationKey = item.getDescriptionId();
+			String zh = chinese.get(translationKey);
+			if (zh != null) {
+				registerName(zh, item, true);
+			}
+			String en = Component.translatable(translationKey).getString();
+			if (en != null && !en.isBlank() && !en.equals(translationKey)) {
+				registerName(en, item, false);
+			}
+		}
+	}
+
+	private static void registerName(String name, Item item, boolean chinese) {
+		String key = normalize(name);
+		if (key.isEmpty()) {
+			return;
+		}
+		NAME_INDEX.putIfAbsent(key, item);
+		if (chinese) {
+			CHINESE_NAMES.add(java.util.Map.entry(key, item));
+		}
+	}
+
+	/**
+	 * 只输入了物品名的一部分时（比如「图腾」），取名字最短的那个唯一匹配。
+	 */
+	private static Item fuzzyMatch(String key) {
+		if (key.isEmpty()) {
 			return null;
 		}
-		if (!BuiltInRegistries.ITEM.containsKey(id)) {
-			return null;
+		Item best = null;
+		String bestName = null;
+		for (java.util.Map.Entry<String, Item> entry : CHINESE_NAMES) {
+			String name = entry.getKey();
+			if (!name.contains(key)) {
+				continue;
+			}
+			if (best == null || name.length() < bestName.length()) {
+				best = entry.getValue();
+				bestName = name;
+			} else if (name.length() == bestName.length() && entry.getValue() != best) {
+				// 同样长度的不同物品都匹配，说明输入太笼统
+				return null;
+			}
 		}
-		return BuiltInRegistries.ITEM.getValue(id);
+		return best;
+	}
+
+	private static String normalize(String text) {
+		StringBuilder builder = new StringBuilder(text.length());
+		for (int i = 0; i < text.length(); i++) {
+			char ch = text.charAt(i);
+			if (ch == ' ' || ch == '_' || ch == '-' || ch == '\'') {
+				continue;
+			}
+			builder.append(Character.toLowerCase(ch));
+		}
+		return builder.toString();
+	}
+
+	private static java.util.Map<String, String> loadChineseNames() {
+		java.util.Map<String, String> result = new java.util.HashMap<>();
+		try (java.io.InputStream in = SqCommand.class.getResourceAsStream("/assets/sqbot/lang/zh_cn_items.json")) {
+			if (in == null) {
+				SqBotMod.LOGGER.warn("没找到内置中文物品名表，只能按英文 id 或英文名取货");
+				return result;
+			}
+			com.google.gson.JsonObject root = com.google.gson.JsonParser
+					.parseReader(new java.io.InputStreamReader(in, java.nio.charset.StandardCharsets.UTF_8))
+					.getAsJsonObject();
+			for (String key : root.keySet()) {
+				result.put(key, root.get(key).getAsString());
+			}
+		} catch (Throwable throwable) {
+			SqBotMod.LOGGER.warn("加载中文物品名表失败：{}", throwable.toString());
+		}
+		return result;
 	}
 
 	private static int bindSelf(com.mojang.brigadier.context.CommandContext<CommandSourceStack> context)
