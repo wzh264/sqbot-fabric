@@ -271,15 +271,23 @@ public final class WalkPath {
 	 * 把任意坐标归到「脚下那一格」：如果这里能站就用它，否则试着往下/往上找最近能站的地方。
 	 */
 	public static BlockPos standCellAt(ServerLevel level, BlockPos pos) {
+		return standCellAt(level, pos, 4, 3);
+	}
+
+	/**
+	 * 在竖直方向上找最近的可站立格：先看自己，再往下 {@code maxDown} 格，最后往上 {@code maxUp} 格。
+	 * 给“假人不在线时召在玩家附近”用（玩家飞得较高时沿正下方找地面）。
+	 */
+	public static BlockPos standCellAt(ServerLevel level, BlockPos pos, int maxDown, int maxUp) {
 		if (canStand(level, pos)) {
 			return pos;
 		}
-		for (int drop = 1; drop <= 4; drop++) {
+		for (int drop = 1; drop <= maxDown; drop++) {
 			if (canStand(level, pos.below(drop))) {
 				return pos.below(drop);
 			}
 		}
-		for (int up = 1; up <= 3; up++) {
+		for (int up = 1; up <= maxUp; up++) {
 			if (canStand(level, pos.above(up))) {
 				return pos.above(up);
 			}
