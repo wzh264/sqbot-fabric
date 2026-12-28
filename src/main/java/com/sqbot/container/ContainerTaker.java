@@ -94,25 +94,29 @@ public final class ContainerTaker {
 		int budget = Math.max(1, maxSlots);
 		boolean blocked = false;
 
+		// 0) 装盒模式：进入这个箱子时先把空潜影盒补足（不受"一 tick 一格"的预算限制），
+		//    否则目标物品在盒子前面就被取完，永远走不到搬盒那一步，结果一个盒都装不成
+		if (packMode && needBoxes > 0) {
+			int shortage = needBoxes - countEmptyBoxes(dest);
+			for (int i = 0; i < size && shortage > 0; i++) {
+				ItemStack stack = container.getItem(i);
+				if (!ShulkerBoxes.isShulkerBox(stack) || !ShulkerBoxes.isEmpty(stack)) {
+					continue;
+				}
+				if (ItemStacks.insert(dest, stack.copy()) <= 0) {
+					break;
+				}
+				container.setItem(i, ItemStack.EMPTY);
+				result.boxes++;
+				shortage--;
+			}
+		}
+
 		while (slot < size && budget > 0 && remaining > 0 && !blocked) {
 			budget--;
 			ItemStack stack = container.getItem(slot);
 
 			if (stack.isEmpty()) {
-				slot++;
-				continue;
-			}
-
-			// 0) 装盒模式：先把空潜影盒搬进背包，后面用来装箱
-			if (packMode && needBoxes > 0 && ShulkerBoxes.isShulkerBox(stack) && ShulkerBoxes.isEmpty(stack)) {
-				int moved = ItemStacks.insert(dest, stack.copy());
-				if (moved <= 0) {
-					blocked = true;
-					break;
-				}
-				container.setItem(slot, ItemStack.EMPTY);
-				needBoxes--;
-				result.boxes++;
 				slot++;
 				continue;
 			}
@@ -194,5 +198,17 @@ public final class ContainerTaker {
 		result.finished = remaining <= 0 || slot >= size;
 		result.stillHasTarget = ItemStacks.countWithShulkers(container, item) > 0;
 		return result;
+	}
+
+	/** 背包（含潜影盒内部）里已经有多少个空潜影盒。 */
+	private static int countEmptyBoxes(Container dest) {
+		int total = 0;
+		for (int i = 0; i < dest.getContainerSize(); i++) {
+			ItemStack stack = dest.getItem(i);
+			if (ShulkerBoxes.isShulkerBox(stack) && ShulkerBoxes.isEmpty(stack)) {
+				total++;
+			}
+		}
+		return total;
 	}
 }

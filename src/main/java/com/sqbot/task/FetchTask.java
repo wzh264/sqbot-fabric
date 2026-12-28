@@ -75,6 +75,11 @@ public final class FetchTask {
 	private int boxTaken;
 	/** 拾取假人背包里有上次任务残留时，先把它们塞给出货假人，不删物品。 */
 	private boolean flushLeftovers;
+	/** 已经装进潜影盒的物品数量 / 用到的盒子数。 */
+	private int packedItems;
+	private int packedBoxes;
+	/** 装盒模式下仓库里没有空潜影盒时，只提示一次。 */
+	private boolean boxShortageWarned;
 	private final long startedAt = System.currentTimeMillis();
 
 	private final List<BlockPos> boxes = new ArrayList<>();
@@ -282,6 +287,7 @@ public final class FetchTask {
 		}
 
 		int estimated = 0;
+		int emptyBoxes = 0;
 
 		for (BlockPos pos : candidates) {
 			BlockEntity blockEntity = level.getBlockEntity(pos);
@@ -292,6 +298,22 @@ public final class FetchTask {
 			if (count > 0) {
 				boxes.add(pos);
 				estimated += count;
+			}
+			if (packMode) {
+				for (int slot = 0; slot < container.getContainerSize(); slot++) {
+					ItemStack stack = container.getItem(slot);
+					if (ShulkerBoxes.isShulkerBox(stack) && ShulkerBoxes.isEmpty(stack)) {
+						emptyBoxes++;
+					}
+				}
+			}
+		}
+
+		if (packMode) {
+			SqBotMod.LOGGER.info("[sq] 装盒模式：区域里找到空潜影盒 {} 个", emptyBoxes);
+			if (emptyBoxes == 0) {
+				boxShortageWarned = true;
+				message(requesterName + " 装盒模式：区域里一个空潜影盒都没有，货只能散装倒给出货假人（想装盒就往仓库里放几个空潜影盒）");
 			}
 		}
 
@@ -596,7 +618,26 @@ public final class FetchTask {
 		picker.stopMoving();
 		picker.setCurrentBox(null);
 		packIntoBoxes(picker);
-		pendingTransfer = true;
+		// 不再每取完一个箱子就倒给出货假人：货留在拾取假人背包里才能继续攒成一整盒，
+		// 只有背包快满、或者这是最后一个箱子 / 已经取够，才真正倒货
+		if (shouldDump(picker)) {
+			pendingTransfer = true;
+		}
+	}
+
+	/** 拾取假人现在该不该把货倒给出货假人。 */
+	private boolean shouldDump(Bot picker) {
+		if (gotTotal >= needTotal || cursor >= boxes.size()) {
+			return true;
+		}
+		Container inventory = picker.inventory();
+		int free = 0;
+		for (int slot = 0; slot < inventory.getContainerSize(); slot++) {
+			if (inventory.getItem(slot).isEmpty()) {
+				free++;
+			}
+		}
+		return free <= 2;
 	}
 
 	// ------------------------------------------------------------------
@@ -604,16 +645,34 @@ public final class FetchTask {
 	// ------------------------------------------------------------------
 
 	/**
-	 * 把拾取假人背包里的散件目标物品装进空潜影盒（只在装盒模式下、且散件占用 ≥ 10 格时）。
+	 * 把拾取假人背包里的散件目标物品装进空潜影盒。
+	 *
+	 * <p>这里**不再**要求散件先占满 10 格：仓库里货物分散时（一个箱子只取到几个），
+	 * 每取完一个箱子时背包里的散件都凑不满 10 格，旧逻辑会一直跳过，
+	 * 结果 700 个也一盒都不装。现在只要有散件、背包里又有空潜影盒，就顺手装进去。</p>
+	 *
+	 * @return 本次装进盒子的物品数量
 	 */
-	private void packIntoBoxes(Bot picker) {
+	private int packIntoBoxes(Bot picker) {
 		if (!packMode) {
-			return;
+			return 0;
 		}
 		Container inventory = picker.inventory();
 		int loose = ItemStacks.countPlain(inventory, item);
-		if (PackingRules.occupiedSlots(loose, item) < PackingRules.SLOT_THRESHOLD) {
-			return;
+		if (loose <= 0) {
+			return 0;
+		}
+		boolean hasEmptyBox = false;
+		for (int slot = 0; slot < inventory.getContainerSize(); slot++) {
+			ItemStack stack = inventory.getItem(slot);
+			if (ShulkerBoxes.isShulkerBox(stack) && ShulkerBoxes.isEmpty(stack)) {
+				hasEmptyBox = true;
+				break;
+			}
+		}
+		if (!hasEmptyBox) {
+			// 空盒在别的箱子里、这一箱还没去拿：静默跳过，不打扰玩家（区域里有没有空盒，扫描时已经报过）
+			return 0;
 		}
 
 		List<ItemStack> pending = new ArrayList<>();
@@ -626,20 +685,23 @@ public final class FetchTask {
 			inventory.setItem(slot, ItemStack.EMPTY);
 		}
 		if (pending.isEmpty()) {
-			return;
+			return 0;
 		}
 
 		int capacity = ShulkerBoxes.capacity(item);
+		int packed = 0;
 		for (int slot = 0; slot < inventory.getContainerSize() && !pending.isEmpty(); slot++) {
 			ItemStack box = inventory.getItem(slot);
 			if (!ShulkerBoxes.isShulkerBox(box) || !ShulkerBoxes.isEmpty(box)) {
 				continue;
 			}
+			int boxBefore = ShulkerBoxes.countItem(box, item);
 			for (Iterator<ItemStack> iterator = pending.iterator(); iterator.hasNext(); ) {
 				ItemStack stack = iterator.next();
 				int moved = ShulkerBoxes.insertItem(box, item, stack.getCount());
 				if (moved > 0) {
 					stack.shrink(moved);
+					packed += moved;
 				}
 				if (stack.isEmpty()) {
 					iterator.remove();
@@ -649,12 +711,21 @@ public final class FetchTask {
 				}
 			}
 			inventory.setItem(slot, box);
+			if (ShulkerBoxes.countItem(box, item) > boxBefore) {
+				packedBoxes++;
+			}
 		}
 
 		for (ItemStack stack : pending) {
 			ItemStacks.insert(inventory, stack);
 		}
 		inventory.setChanged();
+		if (packed > 0) {
+			packedItems += packed;
+			SqBotMod.LOGGER.info("[sq] 已把 {} 个 {} 装进潜影盒（累计装盒 {} 个，用到 {} 个盒）", packed, itemLabel,
+					packedItems, packedBoxes);
+		}
+		return packed;
 	}
 
 	/**
@@ -682,7 +753,8 @@ public final class FetchTask {
 			}
 			boolean target = stack.getItem() == item;
 			boolean box = ShulkerBoxes.isShulkerBox(stack);
-			if (!flushLeftovers && !target && !box) {
+			// 空潜影盒留在拾取假人身上继续用来装箱，不跟着货一起给出货假人
+			if (!flushLeftovers && !target && (!box || ShulkerBoxes.isEmpty(stack))) {
 				continue;
 			}
 			if (budget <= 0) {
@@ -756,10 +828,14 @@ public final class FetchTask {
 			}
 		}
 		long seconds = (System.currentTimeMillis() - startedAt) / 1000L;
-		SqBotMod.LOGGER.info("[sq] 任务完成：{} 需求 {} 个，实际取得 {} 个，出货假人 {} 占用 {} 格，用时 {} 秒",
-				itemLabel, needTotal, gotTotal, cargoName, cargoSlots, seconds);
+		SqBotMod.LOGGER.info("[sq] 任务完成：{} 需求 {} 个，实际取得 {} 个，出货假人 {} 占用 {} 格，装盒 {} 个（{} 个盒），用时 {} 秒",
+				itemLabel, needTotal, gotTotal, cargoName, cargoSlots, packedItems, packedBoxes, seconds);
 
-		message(requesterName + " 拾取完毕" + (cargoName == null ? "" : "，货在【" + cargoName + "】背包里"));
+		String packNote = "";
+		if (packMode && packedItems > 0) {
+			packNote = "，其中 " + packedItems + " 个装进了 " + packedBoxes + " 个潜影盒";
+		}
+		message(requesterName + " 拾取完毕" + (cargoName == null ? "" : "，货在【" + cargoName + "】背包里") + packNote);
 		phase = Phase.FINISHING;
 		finishTicks = 60;
 	}
