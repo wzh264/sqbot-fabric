@@ -74,6 +74,14 @@ public final class SqCommand {
 								.executes(SqCommand::showRegion)
 								.then(Commands.argument("seconds", IntegerArgumentType.integer(1, 60))
 										.executes(SqCommand::showRegionSeconds))))
+				.then(Commands.literal("edit")
+						.requires(admin())
+						.then(Commands.argument("index", IntegerArgumentType.integer(1))
+								.then(Commands.argument("a", BlockPosArgument.blockPos())
+										.then(Commands.argument("b", BlockPosArgument.blockPos())
+												.executes(SqCommand::editRegionKeepComment)
+												.then(Commands.argument("comment", StringArgumentType.greedyString())
+														.executes(SqCommand::editRegion))))))
 				.then(Commands.literal("delregion")
 						.requires(admin())
 						.then(Commands.argument("index", IntegerArgumentType.integer(1))
@@ -122,6 +130,7 @@ public final class SqCommand {
 
 		section(source, "【仓库区域】");
 		entry(source, "/sq qx <x y z> <x1 y1 z1> <注释>", "[管理员] 圈选拾取区域，两端点坐标都包含，立即写入配置文件");
+		entry(source, "/sq edit <序号> <x y z> <x1 y1 z1> [注释]", "[管理员] 改已圈选区域的坐标和大小（序号不变、注释不写就保留），可用 ~ 相对自己脚下，改完立刻报新范围里的容器数");
 		entry(source, "/sq list", "查看已圈选的区域：每个区域现在有多少箱子/木桶/潜影盒、区块加载情况；点前面的红色序号可在地里画出它的边框");
 		entry(source, "/sq show <序号> [秒数]", "用红色粒子画出该区域的整个长方体边框（默认 15 秒，任何人可用，不碰方块）");
 		entry(source, "/sq delregion <序号>", "[管理员] 删除指定序号的区域，后面的序号自动前移");
@@ -560,6 +569,79 @@ public final class SqCommand {
 		RegionOutline.start(level, region, viewer, seconds);
 		source.sendSuccess(() -> Component.literal("已用红色粒子画出区域 #" + index + " 的边框，"
 				+ seconds + " 秒后消失（只是粒子，箱子不会被打开或改动）"), false);
+		return 1;
+	}
+
+	/**
+	 * /sq edit &lt;序号&gt; &lt;x y z&gt; &lt;x1 y1 z1&gt;：只改坐标和大小，注释原样保留。
+	 */
+	private static int editRegionKeepComment(com.mojang.brigadier.context.CommandContext<CommandSourceStack> context) {
+		return editRegion(context, true);
+	}
+
+	/**
+	 * /sq edit &lt;序号&gt; &lt;x y z&gt; &lt;x1 y1 z1&gt; &lt;注释&gt;：改坐标、大小，顺便改注释。
+	 */
+	private static int editRegion(com.mojang.brigadier.context.CommandContext<CommandSourceStack> context) {
+		return editRegion(context, false);
+	}
+
+	private static int editRegion(com.mojang.brigadier.context.CommandContext<CommandSourceStack> context,
+			boolean keepComment) {
+		CommandSourceStack source = context.getSource();
+		ServerLevel level = source.getLevel();
+		int index = IntegerArgumentType.getInteger(context, "index");
+		List<WarehouseRegion> regions = RegionStore.regions();
+
+		if (index < 1 || index > regions.size()) {
+			source.sendFailure(Component.literal("没有这个序号的区域：" + index + "（当前共 " + regions.size() + " 个）"));
+			return 0;
+		}
+
+		WarehouseRegion old = regions.get(index - 1);
+		BlockPos a = BlockPosArgument.getBlockPos(context, "a");
+		BlockPos b = BlockPosArgument.getBlockPos(context, "b");
+		String comment = keepComment ? old.comment() : StringArgumentType.getString(context, "comment");
+		String dimension = level.dimension().identifier().toString();
+
+		WarehouseRegion region = RegionStore.replaceAt(index - 1, a, b, comment, dimension);
+		if (region == null) {
+			source.sendFailure(Component.literal("更新区域失败"));
+			return 0;
+		}
+
+		int sizeX = region.maxX() - region.minX() + 1;
+		int sizeY = region.maxY() - region.minY() + 1;
+		int sizeZ = region.maxZ() - region.minZ() + 1;
+		String text = "已将区域 #" + index + " 更新为 " + region.describe() + "（" + sizeX + "×" + sizeY + "×" + sizeZ
+				+ " 个方块，维度 " + dimension + "）";
+		source.sendSuccess(() -> Component.literal(text), true);
+
+		if (!old.sameDimension(dimension)) {
+			String moved = "注意：这个区域原来在 " + old.dimension() + "，现在改到了 " + dimension + "，以后只会扫这个维度";
+			source.sendSuccess(() -> Component.literal(moved).withStyle(ChatFormatting.RED), true);
+		}
+
+		// 改完立刻重新数一遍，方便直接看新范围里有多少箱子
+		int[] prep = ContainerScanner.prepare(level, region, 512);
+		int[] stats = ContainerScanner.stats(level, region);
+		int total = stats[2] + stats[3] + stats[4];
+
+		String counts = "      可取货容器 " + total + " 个 ｜ 箱子 " + stats[2] + "、木桶 " + stats[3]
+				+ "、潜影盒 " + stats[4];
+		String detail = "      区块 " + stats[1] + "/" + stats[0] + " 已加载 ｜ 跳过 " + stats[5]
+				+ " 个其它容器（漏斗/熔炉等，不取）";
+		source.sendSuccess(() -> Component.literal(counts).withStyle(ChatFormatting.WHITE), true);
+		source.sendSuccess(() -> Component.literal(detail).withStyle(ChatFormatting.GRAY), true);
+
+		if (prep[1] < 0) {
+			String warn = "      注意：区域太大（" + prep[0] + " 个区块，超过 512），只数了已经加载的部分";
+			source.sendSuccess(() -> Component.literal(warn).withStyle(ChatFormatting.RED), true);
+		}
+		if (total == 0 && prep[1] >= 0) {
+			String hint = "      新范围里一个箱子/木桶/潜影盒都没数到，可以用 /sq show " + index + " 画一下边框看看框到哪儿了";
+			source.sendSuccess(() -> Component.literal(hint).withStyle(ChatFormatting.RED), true);
+		}
 		return 1;
 	}
 

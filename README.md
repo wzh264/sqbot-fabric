@@ -20,7 +20,7 @@ Minecraft **26.3 / Fabric**（Loader 0.20.1+，Fabric API 0.170.0+26.3，Java 25
 ## 安装
 
 1. 服务端装好 Fabric Loader、Fabric API、Carpet。
-2. 把 `build/libs/sqbot-1.2.5.jar` 放进 `mods/`。
+2. 把 `build/libs/sqbot-1.2.6.jar` 放进 `mods/`。
 3. 重启服务器。
 
 ## 指令
@@ -37,6 +37,7 @@ Minecraft **26.3 / Fabric**（Loader 0.20.1+，Fabric API 0.170.0+26.3，Java 25
 | `/sq qx <x y z> <x1 y1 z1> <注释>` | 管理员 | 圈选一个拾取区域，两端点坐标均包含 |
 | `/sq list` | 玩家 | 查看已圈选区域：序号、对角坐标、注释，每个区域**现在有多少箱子/木桶/潜影盒**、区块加载情况；**点前面的红色序号，会在世界里用红色粒子把这个区域的整块长方体边框画出来** |
 | `/sq show <序号> [秒数]` | 玩家 | 用红色粒子画出该区域的边框（默认 15 秒，可写 1-60）；纯视觉，不打开、不改动任何方块 |
+| `/sq edit <序号> <x y z> <x1 y1 z1> [注释]` | 管理员 | **改已圈选区域的坐标和大小**：序号不变、不写注释就沿用原注释，可用 `~` 相对自己脚下；改完立刻重新统计并报新范围里的容器数 |
 | `/sq delregion <序号>` | 管理员 | 删除指定序号的区域，后面的序号自动前移 |
 | `/sq spawn [名字] [坐标]` | 管理员 | 用 Carpet 指令召唤常驻拾取假人，缺省名字 `sqbot`、缺省坐标执行者脚下；同名在线会先下线再重召 |
 | `/sq despawn [名字]` | 管理员 | 让指定常驻假人下线，缺省 `sqbot` |
@@ -132,5 +133,6 @@ Minecraft **26.3 / Fabric**（Loader 0.20.1+，Fabric API 0.170.0+26.3，Java 25
 ./gradlew build
 ```
 
-产物：`build/libs/sqbot-1.2.5.jar`
+产物：`build/libs/sqbot-1.2.6.jar`
+
 

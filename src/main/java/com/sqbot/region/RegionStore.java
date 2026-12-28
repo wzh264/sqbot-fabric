@@ -47,6 +47,19 @@ public final class RegionStore {
 		return removed;
 	}
 
+	/**
+	 * 原地替换某个区域的坐标/大小/注释，序号不变，立即写回配置文件。
+	 */
+	public static WarehouseRegion replaceAt(int index, BlockPos a, BlockPos b, String comment, String dimension) {
+		if (index < 0 || index >= REGIONS.size()) {
+			return null;
+		}
+		WarehouseRegion region = new WarehouseRegion(a, b, comment, dimension);
+		REGIONS.set(index, region);
+		save();
+		return region;
+	}
+
 	public static boolean containsAny(BlockPos pos, String dimension) {
 		for (WarehouseRegion region : REGIONS) {
 			if (region.sameDimension(dimension) && region.contains(pos)) {
