@@ -11,6 +11,7 @@ import com.sqbot.bot.Bot;
 import com.sqbot.bot.BotRegistry;
 import com.sqbot.bot.FakePlayers;
 import com.sqbot.config.BindingStore;
+import com.sqbot.container.ContainerScanner;
 import com.sqbot.region.RegionStore;
 import com.sqbot.region.WarehouseRegion;
 import com.sqbot.task.FetchManager;
@@ -112,7 +113,7 @@ public final class SqCommand {
 
 		section(source, "【仓库区域】");
 		entry(source, "/sq qx <x y z> <x1 y1 z1> <注释>", "[管理员] 圈选拾取区域，两端点坐标都包含，立即写入配置文件");
-		entry(source, "/sq list", "查看已圈选的区域（序号、对角坐标、注释）");
+		entry(source, "/sq list", "查看已圈选的区域：序号、对角坐标、注释，以及每个区域现在扫到多少容器、区块加载情况");
 		entry(source, "/sq delregion <序号>", "[管理员] 删除指定序号的区域，后面的序号自动前移");
 
 		section(source, "【常驻拾取假人】");
@@ -457,6 +458,19 @@ public final class SqCommand {
 			int index = i + 1;
 			WarehouseRegion region = regions.get(i);
 			source.sendSuccess(() -> Component.literal("  #" + index + "  " + region.describe()), false);
+
+			int[] stats = ContainerScanner.stats(source.getLevel(), region);
+			Component detail = Component.literal("      区块 " + stats[1] + "/" + stats[0] + " 已加载 ｜ 箱子方块 "
+					+ stats[2] + "、木桶 " + stats[3] + "、潜影盒 " + stats[4] + " ｜ 跳过 " + stats[5] + " 个其它容器")
+					.withStyle(ChatFormatting.GRAY);
+			source.sendSuccess(() -> detail, false);
+
+			if (stats[1] < stats[0]) {
+				Component warn = Component.literal("      注意：还有 " + (stats[0] - stats[1])
+						+ " 个区块没加载，里面的容器现在扫不到（人走过去或让假人过去就加载了）")
+						.withStyle(ChatFormatting.RED);
+				source.sendSuccess(() -> warn, false);
+			}
 		}
 		return 1;
 	}

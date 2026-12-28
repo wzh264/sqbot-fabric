@@ -220,15 +220,35 @@ public final class FetchTask {
 		}
 
 		long millis = (System.nanoTime() - startedAt) / 1_000_000L;
-		SqBotMod.LOGGER.info("[sq] 扫描完成：候选容器 {} 个，含目标物品 {} 个，预计 {} 个，耗时 {} ms",
-				candidates.size(), boxes.size(), estimated, millis);
+		boolean insufficient = boxes.isEmpty() || estimated < needTotal;
+
+		int ignoredContainers = 0;
+		int ignoredItems = 0;
+		if (insufficient) {
+			// 数量不够时顺手统计一下被白名单跳过的容器，把失败原因说清楚
+			int[] ignored = ContainerScanner.countIgnored(level, item);
+			ignoredContainers = ignored[0];
+			ignoredItems = ignored[1];
+		}
+
+		SqBotMod.LOGGER.info("[sq] 扫描完成：候选容器 {} 个，含目标物品 {} 个，预计 {} 个，耗时 {} ms"
+				+ (insufficient ? "；另有 {} 个非白名单容器（漏斗/发射器/投掷器/熔炉等）里有 {} 个目标物品，未计入" : ""),
+				candidates.size(), boxes.size(), estimated, millis, ignoredContainers, ignoredItems);
 
 		if (boxes.isEmpty()) {
-			fail("区域内没有找到 " + itemLabel + "，任务终止");
+			if (ignoredItems > 0) {
+				fail("区域内箱子/木桶/潜影盒里没有 " + itemLabel + "，但另外 " + ignoredContainers + " 个被跳过的容器（漏斗、发射器、投掷器、熔炉等）里有 "
+						+ ignoredItems + " 个；这些容器不在白名单里，要取的话得先让管理员放开");
+			} else {
+				fail("区域内没有找到 " + itemLabel + "，任务终止");
+			}
 			return;
 		}
 		if (estimated < needTotal) {
-			fail("区域内 " + itemLabel + " 数量不足，预计只有 " + estimated + " 个，任务终止");
+			String hint = ignoredItems > 0
+					? "；另外 " + ignoredContainers + " 个被跳过的容器里还有 " + ignoredItems + " 个"
+					: "";
+			fail("区域内 " + itemLabel + " 数量不足，预计只有 " + estimated + " 个" + hint + "，任务终止");
 			return;
 		}
 

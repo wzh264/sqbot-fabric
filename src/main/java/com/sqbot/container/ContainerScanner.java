@@ -69,4 +69,85 @@ public final class ContainerScanner {
 
 		return new ArrayList<>(found);
 	}
+
+	/**
+	 * 统计区域内“被白名单排除”的容器，以及它们里面有多少目标物品。
+	 * 只用于把失败原因说清楚，不参与取货。
+	 *
+	 * @return {@code [被跳过的容器数, 这些容器里的目标物品总数]}
+	 */
+	public static int[] countIgnored(ServerLevel level, net.minecraft.world.item.Item item) {
+		String dimension = level.dimension().identifier().toString();
+		Set<BlockPos> found = new LinkedHashSet<>();
+		int total = 0;
+
+		for (WarehouseRegion region : RegionStore.inDimension(dimension)) {
+			int minChunkX = region.minX() >> 4;
+			int maxChunkX = region.maxX() >> 4;
+			int minChunkZ = region.minZ() >> 4;
+			int maxChunkZ = region.maxZ() >> 4;
+
+			for (int chunkX = minChunkX; chunkX <= maxChunkX; chunkX++) {
+				for (int chunkZ = minChunkZ; chunkZ <= maxChunkZ; chunkZ++) {
+					LevelChunk chunk = level.getChunkSource().getChunkNow(chunkX, chunkZ);
+					if (chunk == null) {
+						continue;
+					}
+					for (BlockEntity blockEntity : chunk.getBlockEntities().values()) {
+						if (!(blockEntity instanceof Container container) || isAllowed(blockEntity)) {
+							continue;
+						}
+						if (!region.contains(blockEntity.getBlockPos())) {
+							continue;
+						}
+						found.add(blockEntity.getBlockPos().immutable());
+						total += com.sqbot.item.ItemStacks.countWithShulkers(container, item);
+					}
+				}
+			}
+		}
+
+		return new int[] { found.size(), total };
+	}
+
+	/**
+	 * 单个区域的体检数据，给 {@code /sq list} 用：看这个区域到底有没有被扫到。
+	 *
+	 * @return {@code [总区块数, 已加载区块数, 箱子数, 木桶数, 潜影盒数, 其它容器数]}
+	 */
+	public static int[] stats(ServerLevel level, WarehouseRegion region) {
+		int chunks = 0;
+		int loaded = 0;
+		int chests = 0;
+		int barrels = 0;
+		int shulkers = 0;
+		int others = 0;
+
+		for (int chunkX = region.minX() >> 4; chunkX <= region.maxX() >> 4; chunkX++) {
+			for (int chunkZ = region.minZ() >> 4; chunkZ <= region.maxZ() >> 4; chunkZ++) {
+				chunks++;
+				LevelChunk chunk = level.getChunkSource().getChunkNow(chunkX, chunkZ);
+				if (chunk == null) {
+					continue;
+				}
+				loaded++;
+				for (BlockEntity blockEntity : chunk.getBlockEntities().values()) {
+					if (!(blockEntity instanceof Container) || !region.contains(blockEntity.getBlockPos())) {
+						continue;
+					}
+					if (blockEntity instanceof ChestBlockEntity) {
+						chests++;
+					} else if (blockEntity instanceof BarrelBlockEntity) {
+						barrels++;
+					} else if (blockEntity instanceof ShulkerBoxBlockEntity) {
+						shulkers++;
+					} else {
+						others++;
+					}
+				}
+			}
+		}
+
+		return new int[] { chunks, loaded, chests, barrels, shulkers, others };
+	}
 }
