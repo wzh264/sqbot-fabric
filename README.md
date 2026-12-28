@@ -20,7 +20,7 @@ Minecraft **26.3 / Fabric**（Loader 0.20.1+，Fabric API 0.170.0+26.3，Java 25
 ## 安装
 
 1. 服务端装好 Fabric Loader、Fabric API、Carpet。
-2. 把 `build/libs/sqbot-1.2.12.jar` 放进 `mods/`。
+2. 把 `build/libs/sqbot-1.2.13.jar` 放进 `mods/`。
 3. 重启服务器。
 
 ## 指令
@@ -143,7 +143,7 @@ Minecraft **26.3 / Fabric**（Loader 0.20.1+，Fabric API 0.170.0+26.3，Java 25
 
 ## 实现说明与已知限制
 
-- 所有假人都是 Carpet 假人玩家（`ServerPlayer`）。因为底层就是玩家，`container.startOpen(player)` 天然能播原版开盖动画，不需要自造实体或伪造 `ContainerUser`。
+- 所有假人都是 Carpet 假人玩家（`ServerPlayer`）。开盖/关盖动画改用**原版方块事件**（`level.blockEvent(pos, block, 1, 1/0)`）驱动，不再走 `startOpen/stopOpen` 的开箱计数：假人没有真实的 `ChestMenu`，原版的 `recheckOpeners` 会按"谁真的开着这个菜单"重算计数，一旦计数和事件对不上，客户端就收不到关闭事件，盖子会永远开着（1.2.13 修掉）。大箱子两个半格各发一次，整箱一起开合；音效和 `CONTAINER_OPEN/CLOSE` 游戏事件自己补发。代价是箱子不再向比较器输出"正在被打开"的信号。
 - Carpet 的 `/player <名字> spawn` 是**延迟一个 tick 才登录**，所以召唤后由每 tick 的 `BotRegistry.tick` 轮询确认（60 tick 超时），不能在同一 tick 里就取假人。
 - Carpet 会把名字首字母大写（`sqbot` → `Sqbot`），所有按名字查找都忽略大小写。
 - **走路是真走路**（1.2.8 起）：先在「能站人的格子」上做网格 A\* 求路线，再用原版实体运动 `move(MoverType.SELF, …)` 一格一格走——带方块碰撞，所以撞墙会停、不会穿箱子穿墙；上一格台阶会自动起跳（自己算重力与跳跃，因为原版 tick 会每帧重置 `onGround`，靠不住）；往下 1~3 格会自动掉下去。速度 0.215 格/tick ≈ 原版走路 4.3 格/秒。撞墙累计 40 tick 重新找路，连续 3 次找不到才直接落到目标点（这是最后的兜底，正常仓库里几乎不会触发）；掉出路线 6 格以上（掉崖、掉虚空）也会重新找路，找不到就把人拉回目标旁，不会一直往下掉。
@@ -160,7 +160,8 @@ Minecraft **26.3 / Fabric**（Loader 0.20.1+，Fabric API 0.170.0+26.3，Java 25
 ./gradlew build
 ```
 
-产物：`build/libs/sqbot-1.2.12.jar`
+产物：`build/libs/sqbot-1.2.13.jar`
+
 
 
 

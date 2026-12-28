@@ -9,13 +9,18 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.sounds.SoundEvents;
+import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.Container;
 import net.minecraft.world.entity.MoverType;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.level.gameevent.GameEvent;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.block.ChestBlock;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.ChestType;
 import net.minecraft.world.phys.Vec3;
 
 /**
@@ -33,6 +38,8 @@ public final class Bot {
 	private static final double ARRIVE_DISTANCE = 0.45D;
 	private static final int STUCK_LIMIT = 40;
 	private static final int MAX_REPLANS = 3;
+	/** 盖子开着没人管的兜底时间（20 秒），正常流程由任务显式 closeContainer 关。 */
+	private static final int OPEN_SAFETY_TICKS = 400;
 
 	/** 排查走路问题时的临时开关。 */
 	public static boolean DEBUG_MOVE = false;
@@ -342,10 +349,16 @@ public final class Bot {
 			return;
 		}
 		BlockEntity blockEntity = level.getBlockEntity(pos);
-		if (blockEntity instanceof Container container) {
-			container.startOpen(player);
+		if (blockEntity instanceof Container) {
 			this.openedPos = pos;
-			this.openTicks = 15;
+			this.openTicks = OPEN_SAFETY_TICKS;
+			// 盖子开关走「方块事件」而不是 openersCounter：
+			// 计数器会被原版的 recheckOpeners 按真实打开的菜单重算，假人没有真实菜单，
+			// 计数一旦对不上，开盖事件收不到 value=0，盖子就一直开着关不掉。
+			level.playSound(null, pos, SoundEvents.CHEST_OPEN, SoundSource.BLOCKS, 0.6F,
+					0.9F + level.getRandom().nextFloat() * 0.1F);
+			level.gameEvent(player, GameEvent.CONTAINER_OPEN, pos);
+			setLid(pos, true);
 		}
 	}
 
@@ -361,8 +374,34 @@ public final class Bot {
 			return;
 		}
 		BlockEntity blockEntity = level.getBlockEntity(pos);
-		if (blockEntity instanceof Container container) {
-			container.stopOpen(player);
+		if (blockEntity instanceof Container) {
+			level.playSound(null, pos, SoundEvents.CHEST_CLOSE, SoundSource.BLOCKS, 0.6F,
+					0.9F + level.getRandom().nextFloat() * 0.1F);
+			level.gameEvent(player, GameEvent.CONTAINER_CLOSE, pos);
+			setLid(pos, false);
+		}
+	}
+
+	/**
+	 * 用原版方块事件（id=1，value>0 开 / <=0 关）驱动客户端的盖子动画，不依赖开箱计数。
+	 * 大箱子两个半格各发一次，整箱一起开合。
+	 */
+	private void setLid(BlockPos pos, boolean open) {
+		ServerLevel level = level();
+		BlockState state = level.getBlockState(pos);
+		level.blockEvent(pos, state.getBlock(), 1, open ? 1 : 0);
+		if (DEBUG_MOVE) {
+			com.sqbot.SqBotMod.LOGGER.info("[sq] lid {} at {} value={}", open ? "open" : "close", pos.toShortString(),
+					open ? 1 : 0);
+		}
+		if (state.getBlock() instanceof ChestBlock && state.getValue(ChestBlock.TYPE) != ChestType.SINGLE) {
+			BlockPos partner = ChestBlock.getConnectedBlockPos(pos, state);
+			if (level.isLoaded(partner)) {
+				BlockState partnerState = level.getBlockState(partner);
+				if (partnerState.getBlock() instanceof ChestBlock) {
+					level.blockEvent(partner, partnerState.getBlock(), 1, open ? 1 : 0);
+				}
+			}
 		}
 	}
 
@@ -458,5 +497,7 @@ public final class Bot {
 		}
 	}
 }
+
+
 
 
