@@ -16,6 +16,7 @@ import com.sqbot.container.ContainerTaker;
 import com.sqbot.item.ItemStacks;
 import com.sqbot.item.PackingRules;
 import com.sqbot.item.ShulkerBoxes;
+import com.sqbot.region.RegionStore;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
@@ -46,7 +47,11 @@ public final class FetchTask {
 	private final MinecraftServer server;
 	private final UUID requesterId;
 	private final String requesterName;
-	private final ServerLevel level;
+	/**
+	 * 任务实际执行的维度：跟着拾取假人走（它在主世界就在主世界取货），
+	 * 发起任务的玩家在哪个维度都无所谓——以前要求玩家和假人同维度，玩家去皮界就发不了任务。
+	 */
+	private ServerLevel level;
 	private final Item item;
 	private final String itemLabel;
 	private final int needTotal;
@@ -164,6 +169,9 @@ public final class FetchTask {
 			done = true;
 			return;
 		}
+		if (!resolveWorkLevel()) {
+			return;
+		}
 		if (!FakePlayers.available(server)) {
 			fail("服务端没有 Carpet（缺少 /player 指令），无法召唤假人，任务终止");
 			return;
@@ -176,10 +184,6 @@ public final class FetchTask {
 
 		Bot picker = picker();
 		if (picker != null) {
-			if (!sameDimension(picker)) {
-				fail("拾取假人【" + pickerName + "】不在你当前所在的维度，无法执行拾取任务");
-				return;
-			}
 			if (!picker.isEmpty()) {
 				flushLeftovers = true;
 				SqBotMod.LOGGER.warn("[sq] {} 背包里有上次任务残留的物品，先塞给出货假人", pickerName);
@@ -200,9 +204,56 @@ public final class FetchTask {
 		}
 	}
 
-	private boolean sameDimension(Bot picker) {
-		return picker.level().dimension().identifier().toString()
-				.equals(level.dimension().identifier().toString());
+	/**
+	 * 决定这次任务在哪个维度干活：
+	 * <ol>
+	 *   <li>拾取假人已经在线 → 就跟着它所在的维度（它常驻主世界，玩家在别处也照样能下单）；</li>
+	 *   <li>拾取假人没在线 → 先用发起者所在维度（那里圈了区域的话），否则用第一个圈过区域的维度。</li>
+	 * </ol>
+	 * 选定的维度里必须圈过区域，否则直接报错。
+	 */
+	private boolean resolveWorkLevel() {
+		Bot picker = picker();
+		ServerLevel working = null;
+		if (picker != null) {
+			working = picker.level();
+		}
+		if (working == null) {
+			ServerLevel requesterLevel = null;
+			ServerPlayer requester = server.getPlayerList().getPlayer(requesterId);
+			if (requester != null) {
+				requesterLevel = requester.level();
+			}
+			if (requesterLevel != null && !RegionStore.inDimension(dimensionOf(requesterLevel)).isEmpty()) {
+				working = requesterLevel;
+			} else {
+				for (ServerLevel candidate : server.getAllLevels()) {
+					if (!RegionStore.inDimension(dimensionOf(candidate)).isEmpty()) {
+						working = candidate;
+						break;
+					}
+				}
+			}
+		}
+		if (working == null) {
+			fail("没有圈选过拾取区域的维度，先用 /sq qx 圈一个，任务终止");
+			return false;
+		}
+		if (RegionStore.inDimension(dimensionOf(working)).isEmpty()) {
+			fail("拾取假人所在的维度（" + dimensionOf(working) + "）还没有圈选拾取区域，任务终止");
+			return false;
+		}
+		this.level = working;
+		ServerPlayer requester = server.getPlayerList().getPlayer(requesterId);
+		if (requester != null && requester.level() != working) {
+			message(requesterName + " 你在 " + dimensionOf(requester.level()) + "，拾取假人在 " + dimensionOf(working)
+					+ "，任务会在拾取假人那边执行");
+		}
+		return true;
+	}
+
+	private static String dimensionOf(ServerLevel level) {
+		return level.dimension().identifier().toString();
 	}
 
 	private void scan() {
@@ -358,9 +409,10 @@ public final class FetchTask {
 				return;
 			}
 			pickerWait = 0;
-			if (!sameDimension(picker)) {
-				fail("拾取假人【" + pickerName + "】不在你当前所在的维度，无法执行拾取任务");
-				return;
+			ServerLevel pickerLevel = picker.level();
+			if (pickerLevel != level && !RegionStore.inDimension(dimensionOf(pickerLevel)).isEmpty()) {
+				// 假人实际落在别的维度（比如玩家刚把它召唤到主世界），就跟着它走
+				level = pickerLevel;
 			}
 			if (!picker.isEmpty()) {
 				flushLeftovers = true;
