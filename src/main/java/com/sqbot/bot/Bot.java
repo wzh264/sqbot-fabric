@@ -302,30 +302,106 @@ public final class Bot {
 	}
 
 	/**
-	 * 让假人面向某个位置。
+	 * 让假人面向某个位置：水平角（yaw）和俯仰角（pitch）都算，箱子在头顶就抬头看。
 	 */
 	public void faceTowards(Vec3 target) {
-		Vec3 current = position();
-		Vec3 direction = target.subtract(current);
+		Vec3 eye = position().add(0.0D, player.getEyeHeight(), 0.0D);
+		Vec3 direction = target.subtract(eye);
+		double horizontal = Math.sqrt(direction.x * direction.x + direction.z * direction.z);
 		if (direction.lengthSqr() < 1.0E-4D) {
 			return;
 		}
-		direction = direction.normalize();
 		setRotation((float) Math.toDegrees(Math.atan2(-direction.x, direction.z)));
+		float pitch = (float) -Math.toDegrees(Math.atan2(direction.y, horizontal));
+		pitch = Math.max(-90.0F, Math.min(90.0F, pitch));
+		player.setXRot(pitch);
 	}
 
 	/**
-	 * 箱子正前方找一个能站的位置。
+	 * 箱子旁边找一个能站的位置，从 {@code from} 最近的开始挑。
+	 *
+	 * <p>优先级：同一层的四个水平相邻格 → 下一层的四个相邻格（箱子在地板/半砖上时，站在下方抬头取）
+	 * → 上一层的四个相邻格（站在箱子顶上往下取）。**绝不**返回站不进去的格子
+	 * （旧版找不到位置时会退回 {@code box.above()}，那个格子本身可能是箱子，假人就被硬推进方块里）。
 	 */
-	public static BlockPos standPointNear(ServerLevel level, BlockPos box) {
-		for (Direction direction : Direction.Plane.HORIZONTAL) {
-			BlockPos candidate = box.relative(direction);
-			if (canStandAt(level, candidate)) {
-				return candidate;
+	public static BlockPos standPointNear(ServerLevel level, BlockPos box, Vec3 from) {
+		BlockPos best = null;
+		double bestScore = Double.MAX_VALUE;
+		for (int level_ = 0; level_ <= 2; level_++) {
+			for (Direction direction : Direction.Plane.HORIZONTAL) {
+				BlockPos candidate = box.relative(direction);
+				if (level_ == 1) {
+					candidate = candidate.below();
+				} else if (level_ == 2) {
+					candidate = candidate.above();
+				}
+				if (!canStandAt(level, candidate)) {
+					continue;
+				}
+				if (!eyesCanSee(level, candidate, box)) {
+					continue;
+				}
+				double distance = from.distanceToSqr(Vec3.atBottomCenterOf(candidate));
+				// 同层最优先，其次下层（抬头取），最后上层
+				double score = distance + level_ * 8.0D;
+				if (score < bestScore) {
+					bestScore = score;
+					best = candidate;
+				}
+			}
+			if (best != null) {
+				break;
+			}
+		}
+		if (best != null) {
+			return best;
+		}
+		// 四周在箱子那一层、上一层、下一层都站不住（比如整面 5 层高的箱子墙）：
+		// 沿着箱子旁边往下找，直到找到真正能站的地面，站在那儿抬头取
+		for (int down = 2; down <= 5; down++) {
+			for (Direction direction : Direction.Plane.HORIZONTAL) {
+				BlockPos candidate = box.relative(direction).below(down);
+				if (!canStandAt(level, candidate) || !eyesCanSee(level, candidate, box)) {
+					continue;
+				}
+				double score = from.distanceToSqr(Vec3.atBottomCenterOf(candidate));
+				if (score < bestScore) {
+					bestScore = score;
+					best = candidate;
+				}
+			}
+			if (best != null) {
+				return best;
 			}
 		}
 		return box.above();
 	}
+
+	public static BlockPos standPointNear(ServerLevel level, BlockPos box) {
+		return standPointNear(level, box, Vec3.atCenterOf(box));
+	}
+
+	/** 站位的眼睛到箱子的直线上没有被别的实心方块挡住。 */
+	private static boolean eyesCanSee(ServerLevel level, BlockPos stand, BlockPos box) {
+		Vec3 eye = Vec3.atBottomCenterOf(stand).add(0.0D, PLAYER_EYE_HEIGHT, 0.0D);
+		Vec3 target = Vec3.atCenterOf(box);
+		// 只沿着视线采样中间点，避免依赖 clip 的具体签名
+		for (int step = 1; step <= 3; step++) {
+			double t = step / 4.0D;
+			Vec3 point = eye.lerp(target, t);
+			BlockPos pos = BlockPos.containing(point);
+			if (pos.equals(box)) {
+				return true;
+			}
+			if (!level.getBlockState(pos).getCollisionShape(level, pos).isEmpty()) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	/** 玩家眼睛高度（原版 Player 的站立眼高）。 */
+	private static final double PLAYER_EYE_HEIGHT = 1.62D;
 
 	private static boolean canStandAt(ServerLevel level, BlockPos pos) {
 		BlockState below = level.getBlockState(pos.below());

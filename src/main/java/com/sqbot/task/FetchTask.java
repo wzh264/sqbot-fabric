@@ -539,7 +539,7 @@ public final class FetchTask {
 		switch (phase) {
 			case TRAVEL -> {
 				if (picker.moveTarget() == null || !box.equals(picker.currentBox())) {
-					picker.setMoveTarget(Bot.standPointNear(level, box));
+					picker.setMoveTarget(Bot.standPointNear(level, box, picker.position()));
 					picker.setCurrentBox(box);
 					SqBotMod.LOGGER.info("[sq] 拾取假人 {} 前往第 {}/{} 个箱子 {}", pickerName, cursor + 1,
 							boxes.size(), box.toShortString());
