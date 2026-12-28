@@ -1,0 +1,104 @@
+package com.sqbot.item;
+
+import net.minecraft.world.Container;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
+
+/**
+ * 背包/容器层面的物品搬运辅助方法。
+ */
+public final class ItemStacks {
+	private ItemStacks() {
+	}
+
+	public static boolean is(ItemStack stack, Item item) {
+		return !stack.isEmpty() && stack.getItem() == item;
+	}
+
+	/**
+	 * 把 stack 尽量塞进 inv：先合并同类同组件，再占空槽。
+	 *
+	 * @return 实际放进去的数量；stack 本身不会被修改
+	 */
+	public static int insert(Container inv, ItemStack stack) {
+		if (stack.isEmpty()) {
+			return 0;
+		}
+		int total = stack.getCount();
+		int remaining = total;
+
+		for (int i = 0; i < inv.getContainerSize() && remaining > 0; i++) {
+			ItemStack slot = inv.getItem(i);
+			if (slot.isEmpty() || !ItemStack.isSameItemSameComponents(slot, stack)) {
+				continue;
+			}
+			int max = Math.max(1, Math.min(slot.getMaxStackSize(), stack.getMaxStackSize()));
+			int space = max - slot.getCount();
+			if (space <= 0) {
+				continue;
+			}
+			int add = Math.min(space, remaining);
+			slot.grow(add);
+			remaining -= add;
+			inv.setItem(i, slot);
+		}
+
+		for (int i = 0; i < inv.getContainerSize() && remaining > 0; i++) {
+			if (!inv.getItem(i).isEmpty()) {
+				continue;
+			}
+			int add = Math.min(remaining, Math.max(1, stack.getMaxStackSize()));
+			inv.setItem(i, stack.copyWithCount(add));
+			remaining -= add;
+		}
+
+		if (remaining != total) {
+			inv.setChanged();
+		}
+		return total - remaining;
+	}
+
+	/**
+	 * 容器内（含箱子里的潜影盒内部）目标物品总数。
+	 */
+	public static int countWithShulkers(Container container, Item item) {
+		int total = 0;
+		for (int i = 0; i < container.getContainerSize(); i++) {
+			ItemStack stack = container.getItem(i);
+			if (stack.isEmpty()) {
+				continue;
+			}
+			if (stack.getItem() == item) {
+				total += stack.getCount();
+			} else if (ShulkerBoxes.isShulkerBox(stack)) {
+				total += ShulkerBoxes.countItem(stack, item);
+			}
+		}
+		return total;
+	}
+
+	public static int countPlain(Container container, Item item) {
+		int total = 0;
+		for (int i = 0; i < container.getContainerSize(); i++) {
+			ItemStack stack = container.getItem(i);
+			if (is(stack, item)) {
+				total += stack.getCount();
+			}
+		}
+		return total;
+	}
+
+	/**
+	 * 玩家请求数量占用的槽位数。可堆叠按向上取整，不可堆叠一件一格。
+	 */
+	public static int occupiedSlots(int amount, Item item) {
+		if (amount <= 0) {
+			return 0;
+		}
+		int maxStack = Math.max(1, item.getDefaultMaxStackSize());
+		if (maxStack <= 1) {
+			return amount;
+		}
+		return (amount + maxStack - 1) / maxStack;
+	}
+}

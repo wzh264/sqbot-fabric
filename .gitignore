@@ -1,0 +1,21 @@
+# Gradle
+.gradle/
+build/
+out/
+
+# 本地测试服（服务端 jar、世界、mods、日志）
+run/
+
+# IDE
+.idea/
+*.iml
+.vscode/
+
+# 日志与打包临时文件
+*.log
+logs/
+sqbot-src.zip
+
+# 系统
+.DS_Store
+Thumbs.db

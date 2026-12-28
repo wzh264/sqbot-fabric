@@ -1,0 +1,21 @@
+{
+	"schemaVersion": 1,
+	"id": "sqbot",
+	"version": "${version}",
+	"name": "SQ Bot",
+	"description": "Warehouse fetching bots. sqbot walks to containers inside /sq qx regions, opens them for show, and moves items into temporary cargo bots.",
+	"authors": ["SQBot"],
+	"license": "MIT",
+	"environment": "server",
+	"entrypoints": {
+		"main": [
+			"com.sqbot.SqBotMod"
+		]
+	},
+	"depends": {
+		"fabricloader": ">=0.20.1",
+		"minecraft": "~26.3",
+		"java": ">=25",
+		"fabric-api": "*"
+	}
+}

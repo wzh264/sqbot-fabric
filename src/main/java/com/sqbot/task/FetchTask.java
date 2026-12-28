@@ -1,0 +1,514 @@
+package com.sqbot.task;
+
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.Iterator;
+import java.util.List;
+import java.util.UUID;
+
+import com.sqbot.SqBotMod;
+import com.sqbot.bot.Bot;
+import com.sqbot.bot.BotRegistry;
+import com.sqbot.bot.CargoBots;
+import com.sqbot.config.BindingStore;
+import com.sqbot.container.ContainerScanner;
+import com.sqbot.container.ContainerTaker;
+import com.sqbot.item.ItemStacks;
+import com.sqbot.item.PackingRules;
+import com.sqbot.item.ShulkerBoxes;
+
+import net.minecraft.core.BlockPos;
+import net.minecraft.network.chat.Component;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.Container;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.phys.Vec3;
+
+/**
+ * 单个玩家的拾取任务。
+ *
+ * <p>流程：扫描区域 → 排序箱子 → 拾取假人走到箱子旁 → 模拟开箱 → 直接读取容器取货
+ * → 装盒 → 转移给 Carpet 出货假人 → 出货假人满就下线换下一个
+ * → 全部完成发消息，最后一个假人延时 3 秒下线。</p>
+ */
+public final class FetchTask {
+	private enum Phase {
+		TRAVEL,
+		OPENING,
+		FINISHING
+	}
+
+	private final MinecraftServer server;
+	private final UUID requesterId;
+	private final String requesterName;
+	private final ServerLevel level;
+	private final Item item;
+	private final String itemLabel;
+	private final int needTotal;
+	private final boolean packMode;
+	private final String cargoBase = "bot";
+	private String pickerName;
+
+	private final List<BlockPos> boxes = new ArrayList<>();
+	private int cursor;
+	private int gotTotal;
+	private int botSeq = 1;
+	private String cargoName;
+	private int cargoWait;
+	private boolean pendingTransfer;
+	private int rotateCount;
+	private Phase phase = Phase.TRAVEL;
+	private int waitTicks;
+	private int finishTicks = -1;
+	private boolean done;
+	private boolean cancelled;
+
+	public FetchTask(MinecraftServer server, ServerPlayer requester, ServerLevel level, Item item, String itemLabel, int needTotal) {
+		this(server, requester.getUUID(), requester.getScoreboardName(), level, item, itemLabel, needTotal);
+	}
+
+	public FetchTask(MinecraftServer server, UUID requesterId, String requesterName, ServerLevel level, Item item,
+			String itemLabel, int needTotal) {
+		this.server = server;
+		this.requesterId = requesterId;
+		this.requesterName = requesterName;
+		this.level = level;
+		this.item = item;
+		this.itemLabel = itemLabel;
+		this.needTotal = needTotal;
+		this.packMode = PackingRules.shouldPack(needTotal, item);
+		this.pickerName = BindingStore.pickerOf(requesterId);
+	}
+
+	public UUID requesterId() {
+		return requesterId;
+	}
+
+	public String requesterName() {
+		return requesterName;
+	}
+
+	public boolean isDone() {
+		return done;
+	}
+
+	public Item item() {
+		return item;
+	}
+
+	public int needTotal() {
+		return needTotal;
+	}
+
+	public int gotTotal() {
+		return gotTotal;
+	}
+
+	public boolean packMode() {
+		return packMode;
+	}
+
+	/**
+	 * 本任务使用的拾取假人：优先玩家绑定的专属假人，没绑定就是 sqbot。
+	 */
+	private Bot picker() {
+		Bot bot = BotRegistry.get(pickerName);
+		return bot != null && bot.isAlive() ? bot : null;
+	}
+
+	// ------------------------------------------------------------------
+	// 启动
+	// ------------------------------------------------------------------
+
+	public void start() {
+		if (cancelled) {
+			done = true;
+			return;
+		}
+		if (!CargoBots.available(server)) {
+			fail("服务端没有 Carpet（缺少 /player 指令），无法召唤出货假人，任务终止");
+			return;
+		}
+
+		Bot picker = picker();
+		if (picker == null && !BotRegistry.SQBOT.equals(pickerName)) {
+			message("@" + requesterName + " 你绑定的拾取假人【" + pickerName + "】不在线，本任务改用 sqbot");
+			pickerName = BotRegistry.SQBOT;
+			picker = picker();
+		}
+		if (picker == null) {
+			fail("常驻拾取假人 sqbot 不存在，请管理员执行 /sq spawn");
+			return;
+		}
+		if (!sameDimension(picker)) {
+			fail(pickerName + " 不在你当前所在的维度，无法执行拾取任务");
+			return;
+		}
+		if (!picker.isEmpty()) {
+			picker.inventory().clearContent();
+			SqBotMod.LOGGER.warn("{} 背包里残留了上次的东西，已清空", pickerName);
+		}
+
+		scan();
+		if (done) {
+			return;
+		}
+		requestCargo();
+	}
+
+	private boolean sameDimension(Bot picker) {
+		return picker.entity().level().dimension().identifier().toString()
+				.equals(level.dimension().identifier().toString());
+	}
+
+	private void scan() {
+		long startedAt = System.nanoTime();
+		List<BlockPos> candidates = ContainerScanner.scan(level);
+		int estimated = 0;
+
+		for (BlockPos pos : candidates) {
+			BlockEntity blockEntity = level.getBlockEntity(pos);
+			if (!(blockEntity instanceof Container container)) {
+				continue;
+			}
+			int count = ItemStacks.countWithShulkers(container, item);
+			if (count > 0) {
+				boxes.add(pos);
+				estimated += count;
+			}
+		}
+
+		long millis = (System.nanoTime() - startedAt) / 1_000_000L;
+		SqBotMod.LOGGER.info("[sq] 扫描完成：候选容器 {} 个，含目标物品 {} 个，预计 {} 个，耗时 {} ms",
+				candidates.size(), boxes.size(), estimated, millis);
+
+		if (boxes.isEmpty()) {
+			fail("区域内没有找到 " + itemLabel + "，任务终止");
+			return;
+		}
+		if (estimated < needTotal) {
+			fail("区域内 " + itemLabel + " 数量不足，预计只有 " + estimated + " 个，任务终止");
+			return;
+		}
+
+		Bot picker = picker();
+		Vec3 base = picker != null ? picker.position() : Vec3.atCenterOf(boxes.get(0));
+		boxes.sort(Comparator.comparingDouble(pos -> base.distanceToSqr(Vec3.atCenterOf(pos))));
+	}
+
+	/**
+	 * 发起出货假人的召唤（Carpet 会延迟一个 tick 才真正登录，所以这里只发指令）。
+	 */
+	private boolean requestCargo() {
+		String candidate = cargoBase + botSeq;
+		if (CargoBots.find(server, candidate) != null) {
+			fail("生成出货假人【" + candidate + "】失败，存在重名假人，任务终止");
+			return false;
+		}
+
+		Bot picker = picker();
+		Vec3 spawn = picker != null
+				? picker.position().add(1.0D, 0.0D, 0.0D)
+				: Vec3.atCenterOf(boxes.get(0)).add(1.0D, 0.0D, 0.0D);
+
+		this.cargoName = candidate;
+		this.cargoWait = 60;
+		CargoBots.request(server, level, candidate, spawn);
+		SqBotMod.LOGGER.info("已请求召唤出货假人 {} @ {}", candidate, spawn);
+		return true;
+	}
+
+	private ServerPlayer currentCargo() {
+		if (cargoName == null) {
+			return null;
+		}
+		ServerPlayer fake = CargoBots.find(server, cargoName);
+		return fake != null && !fake.isRemoved() ? fake : null;
+	}
+
+	// ------------------------------------------------------------------
+	// 每 tick 推进
+	// ------------------------------------------------------------------
+
+	public void tick() {
+		if (done) {
+			return;
+		}
+		if (cancelled) {
+			cleanup();
+			return;
+		}
+
+		if (phase == Phase.FINISHING) {
+			finishTicks--;
+			if (finishTicks <= 0) {
+				logoutCargo();
+				done = true;
+			}
+			return;
+		}
+
+		if (cargoWait > 0) {
+			ServerPlayer fake = currentCargo();
+			if (fake == null) {
+				cargoWait--;
+				if (cargoWait <= 0) {
+					fail("出货假人【" + cargoName + "】召唤超时，任务终止");
+				}
+				return;
+			}
+			cargoWait = 0;
+			if (!CargoBots.mainEmpty(fake)) {
+				// Carpet 假人同名时会把旧存档（旧背包）加载回来，说明这个名字被占用过
+				CargoBots.logout(server, fake);
+				fail("生成出货假人【" + cargoName + "】失败，存在重名假人，任务终止");
+				return;
+			}
+			SqBotMod.LOGGER.info("出货假人 {} 已上线", cargoName);
+		}
+
+		if (pendingTransfer) {
+			Bot owner = picker();
+			if (owner == null) {
+				if (BotRegistry.SQBOT.equals(pickerName)) {
+					fail("常驻拾取假人 sqbot 不存在了，任务终止");
+				} else {
+					fail("拾取假人【" + pickerName + "】不存在了，任务终止");
+				}
+				return;
+			}
+			if (!transferToCargo(owner)) {
+				return;
+			}
+			pendingTransfer = false;
+		}
+
+		if (gotTotal >= needTotal) {
+			complete();
+			return;
+		}
+
+		if (cursor >= boxes.size()) {
+			fail("区域内 " + itemLabel + " 已取完，实际取得 " + gotTotal + " 个");
+			return;
+		}
+
+		Bot picker = picker();
+		if (picker == null) {
+			if (BotRegistry.SQBOT.equals(pickerName)) {
+				fail("常驻拾取假人 sqbot 不存在了，任务终止");
+			} else {
+				fail("拾取假人【" + pickerName + "】不存在了，任务终止");
+			}
+			return;
+		}
+
+		BlockPos box = boxes.get(cursor);
+
+		if (waitTicks > 0) {
+			waitTicks--;
+			if (waitTicks == 0) {
+				afterOpening(picker, box);
+			}
+			return;
+		}
+
+		switch (phase) {
+			case TRAVEL -> {
+				if (picker.moveTarget() == null || !box.equals(picker.currentBox())) {
+					picker.setMoveTarget(Bot.standPointNear(level, box));
+					picker.setCurrentBox(box);
+				}
+				if (picker.arrived()) {
+					picker.faceTowards(Vec3.atCenterOf(box));
+					picker.openContainerAt(box);
+					phase = Phase.OPENING;
+					waitTicks = 8;
+				}
+			}
+			case OPENING -> {
+				// 等待开盖动画，由 waitTicks 推进
+			}
+			default -> {
+			}
+		}
+	}
+
+	private void afterOpening(Bot picker, BlockPos box) {
+		int need = needTotal - gotTotal;
+		ContainerTaker.Result result = ContainerTaker.take(level, box, item, need, picker.inventory(), packMode);
+		gotTotal += result.taken;
+		picker.closeContainer();
+
+		cursor++;
+		phase = Phase.TRAVEL;
+		picker.stopMoving();
+		picker.setCurrentBox(null);
+
+		packIntoBoxes(picker);
+		pendingTransfer = true;
+	}
+
+	// ------------------------------------------------------------------
+	// 装盒 / 转移
+	// ------------------------------------------------------------------
+
+	/**
+	 * 把拾取假人背包里的散件目标物品装进空潜影盒（只在装盒模式下、且散件占用 ≥ 10 格时）。
+	 */
+	private void packIntoBoxes(Bot picker) {
+		if (!packMode) {
+			return;
+		}
+		Container inventory = picker.inventory();
+		int loose = ItemStacks.countPlain(inventory, item);
+		if (PackingRules.occupiedSlots(loose, item) < PackingRules.SLOT_THRESHOLD) {
+			return;
+		}
+
+		List<ItemStack> pending = new ArrayList<>();
+		for (int slot = 0; slot < inventory.getContainerSize(); slot++) {
+			ItemStack stack = inventory.getItem(slot);
+			if (stack.isEmpty() || stack.getItem() != item) {
+				continue;
+			}
+			pending.add(stack.copy());
+			inventory.setItem(slot, ItemStack.EMPTY);
+		}
+		if (pending.isEmpty()) {
+			return;
+		}
+
+		int capacity = ShulkerBoxes.capacity(item);
+		for (int slot = 0; slot < inventory.getContainerSize() && !pending.isEmpty(); slot++) {
+			ItemStack box = inventory.getItem(slot);
+			if (!ShulkerBoxes.isShulkerBox(box) || !ShulkerBoxes.isEmpty(box)) {
+				continue;
+			}
+			for (Iterator<ItemStack> iterator = pending.iterator(); iterator.hasNext(); ) {
+				ItemStack stack = iterator.next();
+				int moved = ShulkerBoxes.insertItem(box, item, stack.getCount());
+				if (moved > 0) {
+					stack.shrink(moved);
+				}
+				if (stack.isEmpty()) {
+					iterator.remove();
+				}
+				if (ShulkerBoxes.countItem(box, item) >= capacity) {
+					break;
+				}
+			}
+			inventory.setItem(slot, box);
+		}
+
+		for (ItemStack stack : pending) {
+			ItemStacks.insert(inventory, stack);
+		}
+		inventory.setChanged();
+	}
+
+	/**
+	 * 把拾取假人背包里的东西塞进当前出货假人；假人还没上线或已满需要换人时返回 false，等下一 tick 继续。
+	 */
+	private boolean transferToCargo(Bot picker) {
+		Container source = picker.inventory();
+		ServerPlayer cargo = currentCargo();
+		if (cargo == null) {
+			if (cargoName == null) {
+				requestCargo();
+			}
+			return false;
+		}
+
+		for (int slot = 0; slot < source.getContainerSize(); slot++) {
+			ItemStack stack = source.getItem(slot);
+			if (stack.isEmpty()) {
+				continue;
+			}
+			boolean target = stack.getItem() == item;
+			boolean box = ShulkerBoxes.isShulkerBox(stack);
+			if (!target && !box) {
+				continue;
+			}
+
+			int moved = CargoBots.insertMain(cargo, stack);
+			if (moved <= 0) {
+				// 这个假人装满了，下线换下一个，物品留着下一 tick 再放
+				rotateCargo();
+				return false;
+			}
+			stack.shrink(moved);
+			source.setItem(slot, stack.isEmpty() ? ItemStack.EMPTY : stack);
+		}
+		source.setChanged();
+		return true;
+	}
+
+	private boolean rotateCargo() {
+		if (++rotateCount > 200) {
+			fail("出货假人已连续装满 200 个仍未把物品放下，任务终止");
+			return false;
+		}
+		logoutCargo();
+		botSeq++;
+		return requestCargo();
+	}
+
+	private void logoutCargo() {
+		if (cargoName == null) {
+			return;
+		}
+		ServerPlayer fake = CargoBots.find(server, cargoName);
+		if (fake != null) {
+			CargoBots.logout(server, fake);
+			SqBotMod.LOGGER.info("出货假人 {} 已下线", cargoName);
+		}
+		cargoName = null;
+	}
+
+	// ------------------------------------------------------------------
+	// 结束
+	// ------------------------------------------------------------------
+
+	private void complete() {
+		message("@" + requesterName + " 拾取完毕");
+		phase = Phase.FINISHING;
+		finishTicks = 60;
+	}
+
+	private void fail(String reason) {
+		message("@" + requesterName + " " + reason);
+		cleanup();
+	}
+
+	public void cancel(String reason) {
+		this.cancelled = true;
+		if (reason != null && !reason.isBlank()) {
+			message("@" + requesterName + " " + reason);
+		}
+	}
+
+	private void cleanup() {
+		logoutCargo();
+		Bot picker = picker();
+		if (picker != null) {
+			picker.closeContainer();
+			picker.stopMoving();
+			picker.setCurrentBox(null);
+		}
+		done = true;
+	}
+
+	private void message(String text) {
+		Component component = Component.literal(text);
+		ServerPlayer player = server.getPlayerList().getPlayer(requesterId);
+		if (player != null) {
+			player.sendSystemMessage(component);
+		}
+		SqBotMod.LOGGER.info("[sq] {}", text);
+	}
+}
