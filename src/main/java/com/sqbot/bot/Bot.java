@@ -268,7 +268,8 @@ public final class Bot {
 		// 超过 0.55 才起跳（留一点余量，避免踩在原版最大台阶高度 0.6 的边缘上被卡住）
 		boolean wantJump = waypointFeet > feet.y + 0.55D;
 
-		if (grounded()) {
+		boolean standing = grounded();
+		if (standing) {
 			verticalVelocity = wantJump ? JUMP_VELOCITY : 0.0D;
 		} else {
 			verticalVelocity = Math.max(verticalVelocity - GRAVITY_PER_TICK, -MAX_FALL_SPEED);
@@ -277,6 +278,10 @@ public final class Bot {
 		double moveX = flat <= 1.0E-4D ? 0.0D : dx / flat * Math.min(SPEED_PER_TICK, flat);
 		double moveZ = flat <= 1.0E-4D ? 0.0D : dz / flat * Math.min(SPEED_PER_TICK, flat);
 
+		// 原版 Entity.collide 的 step-up 判定要求 onGround()==true 或正在下落；我们着地时 vy=0 且
+		// 每 tick 把 deltaMovement 清零，原版 onGround 会被算成 false，地毯/半砖这类小台阶就迈不上去。
+		// 这里把模组自己的落地判定同步给原版，让 step-up 能正常把 0.06~0.6 高的小台阶走上/走下。
+		player.setOnGround(standing);
 		// 交给原版实体运动处理：带方块碰撞、带台阶判定，穿不过箱子也穿不过墙
 		player.move(MoverType.SELF, new Vec3(moveX, verticalVelocity, moveZ));
 		player.fallDistance = 0.0D;
