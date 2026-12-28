@@ -12,7 +12,6 @@ import com.sqbot.bot.BotRegistry;
 import com.sqbot.bot.FakePlayers;
 import com.sqbot.config.BindingStore;
 import com.sqbot.container.ContainerScanner;
-import com.sqbot.region.RegionOutline;
 import com.sqbot.region.RegionStore;
 import com.sqbot.region.WarehouseRegion;
 import com.sqbot.task.FetchManager;
@@ -69,11 +68,6 @@ public final class SqCommand {
 												.executes(SqCommand::addRegion)))))
 				.then(Commands.literal("list")
 						.executes(SqCommand::listRegions))
-				.then(Commands.literal("show")
-						.then(Commands.argument("index", IntegerArgumentType.integer(1))
-								.executes(SqCommand::showRegion)
-								.then(Commands.argument("seconds", IntegerArgumentType.integer(1, 60))
-										.executes(SqCommand::showRegionSeconds))))
 				.then(Commands.literal("edit")
 						.requires(admin())
 						.then(Commands.argument("index", IntegerArgumentType.integer(1))
@@ -137,8 +131,7 @@ public final class SqCommand {
 		section(source, "【仓库区域】");
 		entry(source, "/sq qx <x y z> <x1 y1 z1> <注释>", "[管理员] 圈选拾取区域，两端点坐标都包含，立即写入配置文件");
 		entry(source, "/sq edit <序号> <x y z> <x1 y1 z1> [注释]", "[管理员] 改已圈选区域的坐标和大小（序号不变、注释不写就保留），可用 ~ 相对自己脚下，改完立刻报新范围里的容器数");
-		entry(source, "/sq list", "查看已圈选的区域：每个区域现在有多少箱子/木桶/潜影盒、区块加载情况；点前面的红色序号可在地里画出它的边框");
-		entry(source, "/sq show <序号> [秒数]", "用红色粒子画出该区域的整个长方体边框（默认 15 秒，任何人可用，不碰方块）");
+		entry(source, "/sq list", "查看已圈选区域：序号、对角坐标、注释，每个区域现在有多少箱子/木桶/潜影盒、区块加载情况");
 		entry(source, "/sq delregion <序号>", "[管理员] 删除指定序号的区域，后面的序号自动前移");
 
 		section(source, "【常驻拾取假人】");
@@ -480,21 +473,17 @@ public final class SqCommand {
 		}
 
 		String dimension = source.getLevel().dimension().identifier().toString();
-		source.sendSuccess(() -> Component.literal("共 " + regions.size()
-				+ " 个拾取区域（点序号可以在世界里画出这个区域的红色边框）："), false);
+		source.sendSuccess(() -> Component.literal("共 " + regions.size() + " 个拾取区域："), false);
 
 		for (int i = 0; i < regions.size(); i++) {
 			int index = i + 1;
 			WarehouseRegion region = regions.get(i);
 			boolean here = region.sameDimension(dimension);
 
-			// 序号：红色、可点击，点了就跑 /sq show <序号>（任何人可用，纯粒子，不碰方块）
+			// 序号：红色加粗
 			Component indexText = Component.literal("  #" + index).withStyle(Style.EMPTY
 					.withColor(ChatFormatting.RED)
-					.withBold(true)
-					.withClickEvent(new ClickEvent.RunCommand("/sq show " + index))
-					.withHoverEvent(new HoverEvent.ShowText(Component.literal(
-							"点击在世界里用红色粒子画出区域 #" + index + " 的边框（不碰方块）"))));
+					.withBold(true));
 
 			Component head = Component.literal("  " + region.describe());
 			Component line = Component.empty().append(indexText).append(head);
@@ -537,57 +526,6 @@ public final class SqCommand {
 						.withStyle(ChatFormatting.RED);
 				source.sendSuccess(() -> hint, false);
 			}
-		}
-		return 1;
-	}
-
-	private static int showRegion(com.mojang.brigadier.context.CommandContext<CommandSourceStack> context) {
-		return showRegion(context, 15);
-	}
-
-	private static int showRegionSeconds(com.mojang.brigadier.context.CommandContext<CommandSourceStack> context) {
-		return showRegion(context, IntegerArgumentType.getInteger(context, "seconds"));
-	}
-
-	/**
-	 * /sq show &lt;序号&gt; [秒数]：用红色粒子画出该区域的边框，纯视觉，不碰任何方块。
-	 */
-	private static int showRegion(com.mojang.brigadier.context.CommandContext<CommandSourceStack> context,
-			int seconds) {
-		CommandSourceStack source = context.getSource();
-		int index = IntegerArgumentType.getInteger(context, "index");
-		List<WarehouseRegion> regions = RegionStore.regions();
-
-		if (index < 1 || index > regions.size()) {
-			source.sendFailure(Component.literal("没有这个序号的区域：" + index + "（当前共 " + regions.size() + " 个）"));
-			return 0;
-		}
-
-		ServerLevel level = source.getLevel();
-		String dimension = level.dimension().identifier().toString();
-		WarehouseRegion region = regions.get(index - 1);
-		if (!region.sameDimension(dimension)) {
-			source.sendFailure(Component.literal("区域 #" + index + " 在 " + region.dimension()
-					+ "，你现在在 " + dimension + "，看不到它的边框"));
-			return 0;
-		}
-
-		ServerPlayer viewer = source.getPlayer();
-		RegionOutline.start(level, region, viewer, seconds);
-		if (viewer == null) {
-			source.sendSuccess(() -> Component.literal("已用红色粒子画出区域 #" + index + " 的边框，"
-					+ seconds + " 秒后消失（只是粒子，箱子不会被打开或改动）"), false);
-			return 1;
-		}
-		double distance = RegionOutline.distance(viewer, region);
-		if (distance > RegionOutline.MAX_VISIBLE_DISTANCE) {
-			source.sendSuccess(() -> Component.literal("区域 #" + index + " 的边框已经记下了，但你离它有 "
-					+ (int) distance + " 格。原版客户端对单发粒子的距离上限是 512 格，超过就收不到；"
-					+ "走到 512 格以内它会自动出现（" + seconds + " 秒内有效）"), false);
-		} else {
-			source.sendSuccess(() -> Component.literal("已画出区域 #" + index + " 的红色边框（距离 "
-					+ (int) distance + " 格，" + seconds + " 秒后消失，共 12 条棱）。"
-					+ "只是粒子，箱子不会被打开或改动"), false);
 		}
 		return 1;
 	}
@@ -659,7 +597,7 @@ public final class SqCommand {
 			source.sendSuccess(() -> Component.literal(warn).withStyle(ChatFormatting.RED), true);
 		}
 		if (total == 0 && prep[1] >= 0) {
-			String hint = "      新范围里一个箱子/木桶/潜影盒都没数到，可以用 /sq show " + index + " 画一下边框看看框到哪儿了";
+			String hint = "      新范围里一个箱子/木桶/潜影盒都没数到，用 /sq edit " + index + " 重新框一下坐标";
 			source.sendSuccess(() -> Component.literal(hint).withStyle(ChatFormatting.RED), true);
 		}
 		return 1;

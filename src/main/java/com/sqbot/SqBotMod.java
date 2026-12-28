@@ -2,7 +2,6 @@ package com.sqbot;
 
 import com.sqbot.command.SqCommand;
 import com.sqbot.config.BindingStore;
-import com.sqbot.region.RegionOutline;
 import com.sqbot.region.RegionStore;
 import com.sqbot.task.FetchManager;
 
@@ -17,7 +16,7 @@ import org.slf4j.LoggerFactory;
 public final class SqBotMod implements ModInitializer {
 	public static final String MOD_ID = "sqbot";
 	/** 与 gradle.properties 里的 mod_version 保持一致，/sq 开头会回显，方便确认服务端装的是哪一版。 */
-	public static final String VERSION = "1.2.17";
+	public static final String VERSION = "1.2.18";
 	public static final Logger LOGGER = LoggerFactory.getLogger("sqbot");
 
 	private static MinecraftServer server;
@@ -37,22 +36,19 @@ public final class SqBotMod implements ModInitializer {
 
 		ServerLifecycleEvents.SERVER_STOPPING.register(s -> {
 			FetchManager.clearAll();
-			RegionOutline.clear();
 			RegionStore.save();
 			BindingStore.save();
 			server = null;
 		});
 
-		ServerTickEvents.END_SERVER_TICK.register(s -> {
-			FetchManager.tick(s);
-			RegionOutline.tick();
-		});
+		ServerTickEvents.END_SERVER_TICK.register(s -> FetchManager.tick(s));
 
 		CommandRegistrationCallback.EVENT.register((dispatcher, buildContext, selection) -> SqCommand.register(dispatcher));
 
 		LOGGER.info("SQ Bot 初始化完成（Minecraft 26.3 / Fabric）");
 	}
 }
+
 
 
 
