@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 import net.minecraft.core.component.DataComponents;
+import net.minecraft.world.Container;
 import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
@@ -27,6 +28,16 @@ public final class ShulkerBoxes {
 			return false;
 		}
 		return stack.getItem() instanceof BlockItem blockItem && blockItem.getBlock() instanceof ShulkerBoxBlock;
+	}
+
+	/**
+	 * 一堆潜影盒里有几个盒子。
+	 *
+	 * <p>服务器上常装「潜影盒可堆叠」的插件/数据包，一个槽位里可能是 16 个甚至 64 个空盒。
+	 * 这时 {@code stack.getCount()} 才是盒子个数，只数槽位会严重低估。</p>
+	 */
+	public static int boxCount(ItemStack stack) {
+		return isShulkerBox(stack) ? stack.getCount() : 0;
 	}
 
 	public static List<ItemStack> contents(ItemStack box) {
@@ -66,6 +77,50 @@ public final class ShulkerBoxes {
 	 */
 	public static int capacity(Item item) {
 		return SLOTS * Math.max(1, item.getDefaultMaxStackSize());
+	}
+
+	/** 容器里有没有空潜影盒（堆叠时也算有）。 */
+	public static boolean hasEmptyBox(Container inv) {
+		for (int slot = 0; slot < inv.getContainerSize(); slot++) {
+			ItemStack stack = inv.getItem(slot);
+			if (isShulkerBox(stack) && isEmpty(stack)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * 从容器里拆出 1 个空潜影盒（盒子堆叠时只拆走 1 个，剩下的留在原槽位）。
+	 *
+	 * @return 拆出来的空盒；容器里没有空盒时返回 {@link ItemStack#EMPTY}
+	 */
+	public static ItemStack takeOneEmptyBox(Container inv) {
+		return takeEmptyBoxes(inv, 1);
+	}
+
+	/**
+	 * 从容器里拆出最多 {@code want} 个空潜影盒（盒子堆叠时按个数拆，不会整堆搬走）。
+	 *
+	 * @return 拆出来的那堆空盒；容器里没有空盒时返回 {@link ItemStack#EMPTY}
+	 */
+	public static ItemStack takeEmptyBoxes(Container inv, int want) {
+		if (want <= 0) {
+			return ItemStack.EMPTY;
+		}
+		for (int slot = 0; slot < inv.getContainerSize(); slot++) {
+			ItemStack stack = inv.getItem(slot);
+			if (!isShulkerBox(stack) || !isEmpty(stack)) {
+				continue;
+			}
+			int take = Math.min(stack.getCount(), want);
+			ItemStack out = stack.copyWithCount(take);
+			stack.shrink(take);
+			inv.setItem(slot, stack.isEmpty() ? ItemStack.EMPTY : stack);
+			inv.setChanged();
+			return out;
+		}
+		return ItemStack.EMPTY;
 	}
 
 	public static int countItem(ItemStack box, Item item) {
@@ -146,6 +201,11 @@ public final class ShulkerBoxes {
 	 */
 	public static int insertItem(ItemStack box, Item item, int amount) {
 		if (amount <= 0) {
+			return 0;
+		}
+		if (box.getCount() > 1) {
+			// 潜影盒可堆叠时一堆盒子共用同一份内容组件，往整堆里装等于把 N 个盒都塞满（物品凭空变多）。
+			// 必须先 splitBox 拆出 1 个再装。
 			return 0;
 		}
 		List<ItemStack> inside = contents(box);

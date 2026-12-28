@@ -16,7 +16,7 @@ import org.slf4j.LoggerFactory;
 public final class SqBotMod implements ModInitializer {
 	public static final String MOD_ID = "sqbot";
 	/** 与 gradle.properties 里的 mod_version 保持一致，/sq 开头会回显，方便确认服务端装的是哪一版。 */
-	public static final String VERSION = "1.2.20";
+	public static final String VERSION = "1.2.21";
 	public static final Logger LOGGER = LoggerFactory.getLogger("sqbot");
 
 	private static MinecraftServer server;
@@ -48,6 +48,7 @@ public final class SqBotMod implements ModInitializer {
 		LOGGER.info("SQ Bot 初始化完成（Minecraft 26.3 / Fabric）");
 	}
 }
+
 
 
 

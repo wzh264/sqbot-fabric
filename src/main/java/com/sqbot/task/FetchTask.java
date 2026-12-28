@@ -306,7 +306,7 @@ public final class FetchTask {
 				for (int slot = 0; slot < container.getContainerSize(); slot++) {
 					ItemStack stack = container.getItem(slot);
 					if (ShulkerBoxes.isShulkerBox(stack) && ShulkerBoxes.isEmpty(stack)) {
-						emptyBoxes++;
+						emptyBoxes += stack.getCount();
 						if (!boxSources.contains(pos)) {
 							boxSources.add(pos);
 						}
@@ -692,15 +692,7 @@ public final class FetchTask {
 		if (loose <= 0) {
 			return 0;
 		}
-		boolean hasEmptyBox = false;
-		for (int slot = 0; slot < inventory.getContainerSize(); slot++) {
-			ItemStack stack = inventory.getItem(slot);
-			if (ShulkerBoxes.isShulkerBox(stack) && ShulkerBoxes.isEmpty(stack)) {
-				hasEmptyBox = true;
-				break;
-			}
-		}
-		if (!hasEmptyBox) {
+		if (findOpenBox(inventory) < 0 && !ShulkerBoxes.hasEmptyBox(inventory)) {
 			// 空盒在别的箱子里、这一箱还没去拿：静默跳过，不打扰玩家（区域里有没有空盒，扫描时已经报过）
 			return 0;
 		}
@@ -720,10 +712,16 @@ public final class FetchTask {
 
 		int capacity = ShulkerBoxes.capacity(item);
 		int packed = 0;
-		for (int slot = 0; slot < inventory.getContainerSize() && !pending.isEmpty(); slot++) {
-			ItemStack box = inventory.getItem(slot);
-			if (!ShulkerBoxes.isShulkerBox(box) || !ShulkerBoxes.isEmpty(box)) {
-				continue;
+		while (!pending.isEmpty()) {
+			// 先接着装「已经装了货但没装满」的盒子：仓库分散时每个箱子都开新盒，会攒一堆半盒
+			ItemStack box = takeOpenBox(inventory);
+			if (box.isEmpty()) {
+				// 服务器开了潜影盒堆叠时，一格空盒是 N 个：每次只拆 1 个出来装，
+				// 否则往整堆里装会把 N 个盒一起「装满」，物品凭空变多。
+				box = ShulkerBoxes.takeOneEmptyBox(inventory);
+			}
+			if (box.isEmpty()) {
+				break;
 			}
 			int boxBefore = ShulkerBoxes.countItem(box, item);
 			for (Iterator<ItemStack> iterator = pending.iterator(); iterator.hasNext(); ) {
@@ -740,9 +738,21 @@ public final class FetchTask {
 					break;
 				}
 			}
-			inventory.setItem(slot, box);
-			if (ShulkerBoxes.countItem(box, item) > boxBefore) {
+			boolean newBox = boxBefore == 0 && ShulkerBoxes.countItem(box, item) > 0;
+			if (newBox) {
 				packedBoxes++;
+			}
+			// 装过货的盒子和空盒内容不同，占单独一格；正常情况下散件腾出的空槽一定放得下
+			if (ItemStacks.insert(inventory, box) <= 0) {
+				List<ItemStack> back = ShulkerBoxes.extractStacks(box, item, ShulkerBoxes.countItem(box, item));
+				for (ItemStack one : back) {
+					packed -= one.getCount();
+					pending.add(one);
+				}
+				if (newBox) {
+					packedBoxes--;
+				}
+				break;
 			}
 		}
 
@@ -756,6 +766,43 @@ public final class FetchTask {
 					packedItems, packedBoxes);
 		}
 		return packed;
+	}
+
+	/**
+	 * 背包里「只装了本物品、但还没装满」的盒子所在槽位；没有就返回 -1。
+	 * 堆叠成一堆的盒子不参与复用（一堆共用一份内容，动它会牵连整堆）。
+	 */
+	private int findOpenBox(Container inventory) {
+		for (int slot = 0; slot < inventory.getContainerSize(); slot++) {
+			ItemStack stack = inventory.getItem(slot);
+			if (!ShulkerBoxes.isShulkerBox(stack) || stack.getCount() != 1 || ShulkerBoxes.isEmpty(stack)) {
+				continue;
+			}
+			int count = 0;
+			boolean onlyTarget = true;
+			for (ItemStack inside : ShulkerBoxes.contents(stack)) {
+				if (inside.getItem() != item) {
+					onlyTarget = false;
+					break;
+				}
+				count += inside.getCount();
+			}
+			if (onlyTarget && count > 0 && count < ShulkerBoxes.capacity(item)) {
+				return slot;
+			}
+		}
+		return -1;
+	}
+
+	/** 把没装满的盒子从背包里取出来接着装；没有就返回空。 */
+	private ItemStack takeOpenBox(Container inventory) {
+		int slot = findOpenBox(inventory);
+		if (slot < 0) {
+			return ItemStack.EMPTY;
+		}
+		ItemStack box = inventory.getItem(slot);
+		inventory.setItem(slot, ItemStack.EMPTY);
+		return box;
 	}
 
 	/**

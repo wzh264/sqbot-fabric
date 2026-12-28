@@ -71,7 +71,8 @@ public final class ItemStacks {
 			if (stack.getItem() == item) {
 				total += stack.getCount();
 			} else if (ShulkerBoxes.isShulkerBox(stack)) {
-				total += ShulkerBoxes.countItem(stack, item);
+				// 潜影盒可堆叠时，一格里的 N 个盒共用同一份内容，实际是 N 份
+				total += ShulkerBoxes.countItem(stack, item) * stack.getCount();
 			}
 		}
 		return total;
