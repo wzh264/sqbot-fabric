@@ -288,6 +288,9 @@ public final class FetchTask {
 
 		int estimated = 0;
 		int emptyBoxes = 0;
+		// 装盒时"去哪儿拿空盒"：含空潜影盒的容器，按够用的数量收进来，取货前先去补齐
+		List<BlockPos> boxSources = new ArrayList<>();
+		int boxesNeeded = packMode ? (int) Math.ceil(needTotal / (double) ShulkerBoxes.capacity(item)) : 0;
 
 		for (BlockPos pos : candidates) {
 			BlockEntity blockEntity = level.getBlockEntity(pos);
@@ -299,11 +302,17 @@ public final class FetchTask {
 				boxes.add(pos);
 				estimated += count;
 			}
-			if (packMode) {
+			if (packMode && emptyBoxes < boxesNeeded) {
 				for (int slot = 0; slot < container.getContainerSize(); slot++) {
 					ItemStack stack = container.getItem(slot);
 					if (ShulkerBoxes.isShulkerBox(stack) && ShulkerBoxes.isEmpty(stack)) {
 						emptyBoxes++;
+						if (!boxSources.contains(pos)) {
+							boxSources.add(pos);
+						}
+						if (emptyBoxes >= boxesNeeded) {
+							break;
+						}
 					}
 				}
 			}
@@ -354,6 +363,20 @@ public final class FetchTask {
 		Bot picker = picker();
 		Vec3 base = picker != null ? picker.position() : Vec3.atCenterOf(boxes.get(0));
 		boxes.sort(Comparator.comparingDouble(pos -> base.distanceToSqr(Vec3.atCenterOf(pos))));
+
+		// 装盒模式：先去含空潜影盒的容器把盒子拿到手，再按顺序取货。
+		// 这些容器可能一件目标物品都没有（空盒单独存放），不排到前面就永远走不到，等于一盒都装不成。
+		if (packMode && !boxSources.isEmpty()) {
+			List<BlockPos> ordered = new ArrayList<>(boxSources);
+			for (BlockPos pos : boxes) {
+				if (!ordered.contains(pos)) {
+					ordered.add(pos);
+				}
+			}
+			boxes.clear();
+			boxes.addAll(ordered);
+			SqBotMod.LOGGER.info("[sq] 装盒模式：先去 {} 个容器补空潜影盒，再取货", boxSources.size());
+		}
 	}
 
 	/**
@@ -567,7 +590,14 @@ public final class FetchTask {
 		slotCursor = 0;
 		boxTaken = 0;
 		phase = Phase.TAKING;
-		SqBotMod.LOGGER.info("[sq] 已打开箱子 {}，开始逐格取货", box.toShortString());
+		BlockEntity blockEntity = level.getBlockEntity(box);
+		boolean hasTarget = blockEntity instanceof Container container
+				&& ItemStacks.countWithShulkers(container, item) > 0;
+		if (hasTarget) {
+			SqBotMod.LOGGER.info("[sq] 已打开箱子 {}，开始逐格取货", box.toShortString());
+		} else {
+			SqBotMod.LOGGER.info("[sq] 已打开箱子 {}，这一箱没有 {}，只补空潜影盒", box.toShortString(), itemLabel);
+		}
 	}
 
 	/** 取货主循环：每 tick 推进一个槽位。 */
