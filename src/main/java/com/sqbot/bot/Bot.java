@@ -22,6 +22,7 @@ import net.minecraft.world.level.block.ChestBlock;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.ChestType;
+import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 
 /**
@@ -362,13 +363,17 @@ public final class Bot {
 	}
 
 	/**
-	 * 自己判定有没有踩在地上：脚下那一格有碰撞就算站着。
-	 * （原版的 onGround 会被原版 tick 每帧重置，靠不住。）
+	 * 自己判定有没有踩在地上：检查脚底正下方 2cm 内有没有真实碰撞体（支撑面）。
+	 *
+	 * <p>不能只看「脚下那一格有没有方块」：从箱子顶走到地毯上方时，脚下那一格是地毯方块
+	 * （有碰撞体），但假人的脚还悬在地毯顶面以上约 0.94 格；那样会被误判成站地、竖直速度保持 0，
+	 * 人就浮在半空走不下来。这里要求支撑面就在脚底，才会算站着。</p>
 	 */
 	private boolean grounded() {
-		ServerLevel level = level();
-		BlockPos below = BlockPos.containing(player.getX(), player.getY() - 1.0E-3D, player.getZ());
-		return !level.getBlockState(below).getCollisionShape(level, below).isEmpty();
+		double half = 0.3D - 1.0E-4D;
+		AABB support = new AABB(player.getX() - half, player.getY() - 0.02D, player.getZ() - half,
+				player.getX() + half, player.getY(), player.getZ() + half);
+		return !level().noCollision(support);
 	}
 
 	private boolean planPath(ServerLevel level) {
