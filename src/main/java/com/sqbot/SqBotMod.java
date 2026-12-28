@@ -2,6 +2,7 @@ package com.sqbot;
 
 import com.sqbot.command.SqCommand;
 import com.sqbot.config.BindingStore;
+import com.sqbot.region.RegionOutline;
 import com.sqbot.region.RegionStore;
 import com.sqbot.task.FetchManager;
 
@@ -34,12 +35,16 @@ public final class SqBotMod implements ModInitializer {
 
 		ServerLifecycleEvents.SERVER_STOPPING.register(s -> {
 			FetchManager.clearAll();
+			RegionOutline.clear();
 			RegionStore.save();
 			BindingStore.save();
 			server = null;
 		});
 
-		ServerTickEvents.END_SERVER_TICK.register(FetchManager::tick);
+		ServerTickEvents.END_SERVER_TICK.register(s -> {
+			FetchManager.tick(s);
+			RegionOutline.tick();
+		});
 
 		CommandRegistrationCallback.EVENT.register((dispatcher, buildContext, selection) -> SqCommand.register(dispatcher));
 
