@@ -67,6 +67,8 @@ public final class FetchTask {
 	private String itemLabel;
 	private int needTotal;
 	private boolean packMode;
+	/** 当前物品在区域里完全没找到/没有可站位置时的详细说明，用于缺货提示。 */
+	private String shortfallReason;
 	/** 这条任务里真正用过、收过货的出货假人名字（按顺序去重），最后提示货在哪些假人身上。 */
 	private final Set<String> usedCargoNames = new LinkedHashSet<>();
 	/** 之前每 tick 最多检查几个容器槽位，决定开箱取货的节奏（1 = 一 tick 一格）。 */
@@ -160,6 +162,7 @@ public final class FetchTask {
 		this.needTotal = request.amount();
 		// 目标本身就是潜影盒时没有“装盒”可言（盒子不能再装进盒子），只按个数取空盒
 		this.packMode = !ShulkerBoxes.isShulkerBoxItem(item) && PackingRules.shouldPack(needTotal, item);
+		shortfallReason = null;
 		boxes.clear();
 		cursor = 0;
 		gotTotal = 0;
@@ -267,17 +270,31 @@ public final class FetchTask {
 			return;
 		}
 
-		scan();
-		if (done) {
-			return;
-		}
-
-		// 所有箱子都找不到能站人的位置（四周被围死、箱子上方也是方块等）：直接说明原因，
-		// 不再把假人硬塞进/塞到箱子上（旧版会退回到 box.above() 并瞬移过去）。
-		if (!anyStandCandidate()) {
-			fail("区域内找到 " + boxes.size() + " 个 " + Text.green(itemLabel)
-					+ " 的目标容器，但它们周围没有能站人的位置（被方块/其它箱子围死），任务终止");
-			return;
+		// 逐种找当前真正有箱子且能站人的物品；完全没找到/够不到的物品先记为缺货，继续后面的物品。
+		while (true) {
+			scan();
+			if (done) {
+				return;
+			}
+			if (boxes.isEmpty()) {
+				finishUnavailableRequest();
+				if (!advanceRequest()) {
+					finishAllRequests();
+					return;
+				}
+				continue;
+			}
+			if (!anyStandCandidate()) {
+				shortfallReason = "区域内找到 " + boxes.size() + " 个 " + Text.green(itemLabel)
+						+ " 的目标容器，但它们周围没有能站人的位置（被方块/其它箱子围死）";
+				finishUnavailableRequest();
+				if (!advanceRequest()) {
+					finishAllRequests();
+					return;
+				}
+				continue;
+			}
+			break;
 		}
 
 		Bot picker = picker();
@@ -365,6 +382,7 @@ public final class FetchTask {
 
 	private void scan() {
 		long startedAt = System.nanoTime();
+		shortfallReason = null;
 
 		// 先按区域把区块加载起来，再去扫，避免“远处仓库没人、区块没加载 → 一个容器都扫不到”
 		java.util.Set<BlockPos> candidates = new java.util.LinkedHashSet<>();
@@ -449,24 +467,22 @@ public final class FetchTask {
 
 		if (boxes.isEmpty()) {
 			if (ignoredItems > 0) {
-				fail("区域内箱子/木桶/潜影盒里没有 " + Text.green(itemLabel) + "，但另外 " + ignoredContainers
+				shortfallReason = "区域内箱子/木桶/潜影盒里没有 " + Text.green(itemLabel) + "，但另外 " + ignoredContainers
 						+ " 个被跳过的容器（漏斗、发射器、投掷器、熔炉等）里有 " + Text.green(ignoredItems + " 个")
-						+ "；这些容器不在白名单里，要取的话得先让管理员放开");
+						+ "；这些容器不在白名单里，要取的话得先让管理员放开";
 			} else if (targetIsShulker) {
-				fail("区域内没有找到空的 " + Text.green(itemLabel) + "（装有物品的潜影盒不会被取走），任务终止");
+				shortfallReason = "区域内没有找到空的 " + Text.green(itemLabel) + "（装有物品的潜影盒不会被取走）";
 			} else {
-				fail("区域内没有找到 " + Text.green(itemLabel) + "，任务终止");
+				shortfallReason = "区域内没有找到 " + Text.green(itemLabel);
 			}
+			SqBotMod.LOGGER.info("[sq] {}", Text.plain(shortfallReason));
 			return;
 		}
 		if (estimated < needTotal) {
-			String hint = ignoredItems > 0
-					? "；另外 " + ignoredContainers + " 个被跳过的容器里还有 " + Text.green(ignoredItems + " 个")
-					: "";
-			String emptyHint = targetIsShulker ? "（只算空的潜影盒，装有物品的不算）" : "";
-			fail("区域内 " + Text.green(itemLabel) + " 数量不足，预计只有 " + Text.green(estimated + " 个") + emptyHint
-					+ hint + "，任务终止");
-			return;
+			SqBotMod.LOGGER.info("[sq] 区域内 {} 预计只有 {} 个（需要 {} 个），将先取现有的，最后按实际取得数量报告缺货",
+					itemLabel, estimated, needTotal);
+			message(requesterName + " 区域内 " + Text.green(itemLabel) + " 预计只有 " + Text.green(estimated + " 个")
+					+ "（需要 " + needTotal + " 个，缺 " + Text.green((needTotal - estimated) + " 个") + "），先取现有的");
 		}
 
 		Bot picker = picker();
@@ -700,7 +716,13 @@ public final class FetchTask {
 		}
 
 		if (cursor >= boxes.size()) {
-			fail("区域内 " + Text.green(itemLabel) + " 已取完，实际取得 " + Text.green(gotTotal + " 个"));
+			// 箱子都看完/跳过了但还没凑够：先把 sqbot 背包里已取到的货交给出货假人，再按实际取得数量结算缺货。
+			Bot currentPicker = picker();
+			if (currentPicker != null && hasCargoPayload(currentPicker, currentPicker.inventory())) {
+				pendingTransfer = true;
+				return;
+			}
+			complete();
 			return;
 		}
 
@@ -750,10 +772,6 @@ public final class FetchTask {
 						skippedBoxes++;
 						picker.setCurrentBox(null);
 						cursor++;
-						if (cursor >= boxes.size()) {
-							fail("区域内剩余的箱子都走不到（被挡住或没有可站的位置；不会自动瞬移，可先把 sqbot 带到仓库旁），实际取得 "
-									+ Text.green(gotTotal + " 个 " + itemLabel));
-						}
 						return;
 					}
 				} else {
@@ -778,10 +796,6 @@ public final class FetchTask {
 						skippedBoxes++;
 						picker.setCurrentBox(null);
 						cursor++;
-						if (cursor >= boxes.size()) {
-							fail("区域内剩余的箱子都走不到（被挡住或没有可站的位置；不会自动瞬移，可先把 sqbot 带到仓库旁），实际取得 "
-									+ Text.green(gotTotal + " 个 " + itemLabel));
-						}
 						return;
 					}
 				}
@@ -1217,27 +1231,97 @@ public final class FetchTask {
 			picker.setCurrentBox(null);
 		}
 
-		results.add(new ItemResult(itemLabel, needTotal, gotTotal, packedItems, packedBoxes, skippedBoxes));
+		finishCurrentRequest();
 
-		// 还有下一种物品：不结束任务、不交出/下线出货假人，接着扫下一种、接着取。
-		// 同一条指令里的多种物品由同一个出货假人连续收货，装满才会顺延下一个名字。
-		if (requestIndex + 1 < requests.size()) {
-			FetchRequest next = requests.get(requestIndex + 1);
-			message(requesterName + " 已取完 " + Text.green(itemLabel + " × " + gotTotal) + "，接着取 "
-					+ Text.green(next.label() + " × " + next.amount()));
-			prepareRequest(requestIndex + 1);
+		// 当前物品已经取够，或者箱子用完只能取到这么多：接着处理后面的物品。
+		// 完全没找到/没有可站位置的物品记为缺货后继续；找到可取的箱子就留给下一 tick 开始寻路。
+		while (advanceRequest()) {
 			scan();
 			if (done) {
 				return;
 			}
+			if (boxes.isEmpty()) {
+				finishUnavailableRequest();
+				continue;
+			}
 			if (!anyStandCandidate()) {
-				fail("区域内找到 " + boxes.size() + " 个 " + Text.green(itemLabel)
-						+ " 的目标容器，但它们周围没有能站人的位置（被方块/其它箱子围死），任务终止");
-				return;
+				shortfallReason = "区域内找到 " + boxes.size() + " 个 " + Text.green(itemLabel)
+						+ " 的目标容器，但它们周围没有能站人的位置（被方块/其它箱子围死）";
+				finishUnavailableRequest();
+				continue;
 			}
 			return;
 		}
+		finishAllRequests();
+	}
 
+	/** 记录当前物品的结果，并在缺货/还有下一种时发一条针对该物品的提示。 */
+	private void finishCurrentRequest() {
+		results.add(new ItemResult(itemLabel, needTotal, gotTotal, packedItems, packedBoxes, skippedBoxes));
+		int shortage = Math.max(0, needTotal - gotTotal);
+		boolean hasNext = requestIndex + 1 < requests.size();
+		if (shortage > 0) {
+			message(requesterName + " " + shortageMessage(shortage) + (hasNext ? "，继续取后面的物品" : ""));
+			SqBotMod.LOGGER.warn("[sq] {} 实际取得 {} 个，缺 {} 个（需求 {}）{}", itemLabel, gotTotal, shortage, needTotal,
+					skippedBoxes > 0 ? "，跳过了 " + skippedBoxes + " 个走不到的箱子" : "");
+		} else if (hasNext) {
+			FetchRequest next = requests.get(requestIndex + 1);
+			message(requesterName + " 已取完 " + Text.green(itemLabel + " × " + gotTotal) + "，接着取 "
+					+ Text.green(next.label() + " × " + next.amount()));
+		}
+	}
+
+	/** 当前物品在区域里完全没有找到 / 完全没有能站的位置：直接记为缺货，不调用任何假人。 */
+	private void finishUnavailableRequest() {
+		results.add(new ItemResult(itemLabel, needTotal, 0, 0, 0, 0));
+		boolean hasNext = requestIndex + 1 < requests.size();
+		String reason = shortfallReason != null ? shortfallReason : "没有取到 " + Text.green(itemLabel);
+		message(requesterName + " " + reason + "，缺 " + Text.green(needTotal + " 个")
+				+ (hasNext ? "，继续取后面的物品" : ""));
+		SqBotMod.LOGGER.warn("[sq] {} 当前无可取，缺 {} 个（{}）", itemLabel, needTotal, Text.plain(reason));
+	}
+
+	/** 当前物品缺货时给玩家的说明（包含缺多少个）。 */
+	private String shortageMessage(int shortage) {
+		String shortText = Text.green(shortage + " 个");
+		if (gotTotal <= 0) {
+			String reason = shortfallReason;
+			if (reason == null && skippedBoxes > 0) {
+				reason = "找到的 " + Text.green(itemLabel) + " 有 " + skippedBoxes + " 个箱子走不到";
+			}
+			if (reason == null) {
+				reason = "没有取到 " + Text.green(itemLabel);
+			}
+			return reason + "，缺 " + shortText;
+		}
+		StringBuilder text = new StringBuilder();
+		text.append(Text.green(itemLabel)).append(" 实际取得 ").append(Text.green(gotTotal + " 个"))
+				.append("，缺 ").append(shortText);
+		if (skippedBoxes > 0) {
+			text.append("（有 ").append(skippedBoxes).append(" 个箱子走不到）");
+		} else if (shortfallReason != null) {
+			text.append("（").append(shortfallReason).append("）");
+		}
+		return text.toString();
+	}
+
+	/** 切到下一种物品（只重置当前物品现场，不扫描）；没有下一种返回 false。 */
+	private boolean advanceRequest() {
+		if (requestIndex + 1 >= requests.size()) {
+			return false;
+		}
+		prepareRequest(requestIndex + 1);
+		return true;
+	}
+
+	/** 所有物品都处理完（有的取够、有的缺货/没找到）：发最终汇总，交接过货的最后一个出货假人延时下线。 */
+	private void finishAllRequests() {
+		Bot picker = picker();
+		if (picker != null) {
+			picker.closeContainer();
+			picker.stopMoving();
+			picker.setCurrentBox(null);
+		}
 		int cargoSlots = 0;
 		ServerPlayer cargo = currentCargo();
 		if (cargo != null) {
@@ -1255,6 +1339,8 @@ public final class FetchTask {
 		int totalSkipped = 0;
 		StringBuilder plainAll = new StringBuilder();
 		StringBuilder styledAll = new StringBuilder();
+		StringBuilder missingPlain = new StringBuilder();
+		StringBuilder missingStyled = new StringBuilder();
 		for (ItemResult result : results) {
 			totalNeed += result.need();
 			totalGot += result.got();
@@ -1267,20 +1353,37 @@ public final class FetchTask {
 			}
 			plainAll.append(result.label()).append(" × ").append(result.got());
 			styledAll.append(Text.green(result.label() + " × " + result.got()));
+			int missing = Math.max(0, result.need() - result.got());
+			if (missing > 0) {
+				if (missingPlain.length() > 0) {
+					missingPlain.append("、");
+					missingStyled.append("、");
+				}
+				missingPlain.append(result.label()).append(" 缺 ").append(missing).append(" 个");
+				missingStyled.append(Text.green(result.label() + " 缺 " + missing + " 个"));
+			}
 		}
 		String cargoNames = String.join("、", usedCargoNames);
-		SqBotMod.LOGGER.info("[sq] 任务完成：{}，共 {} 种物品，需求 {} 个，实际取得 {} 个，出货假人 {} 占用 {} 格（当前），装盒 {} 个（{} 个盒），用时 {} 秒",
-				plainAll, results.size(), totalNeed, totalGot, cargoNames.isEmpty() ? "无" : cargoNames, cargoSlots,
-				totalPacked, totalBoxes, seconds);
+		SqBotMod.LOGGER.info(
+				"[sq] 任务完成：{}，共 {} 种物品，需求 {} 个，实际取得 {} 个{}，出货假人 {} 占用 {} 格（当前），装盒 {} 个（{} 个盒），用时 {} 秒",
+				plainAll, results.size(), totalNeed, totalGot,
+				missingPlain.length() > 0 ? "，缺货：" + missingPlain : "", cargoNames.isEmpty() ? "无" : cargoNames,
+				cargoSlots, totalPacked, totalBoxes, seconds);
 
 		String packNote = totalPacked > 0
 				? "，其中 " + Text.green(totalPacked + " 个") + "装进了 " + Text.green(totalBoxes + " 个潜影盒")
 				: "";
 		String skipNote = totalSkipped > 0 ? "，中途跳过了 " + totalSkipped + " 个走不到的箱子" : "";
 		String cargoNote = cargoNames.isEmpty() ? "" : "，货在【" + cargoNames + "】背包里";
-		message(requesterName + " 拾取完毕：" + styledAll + cargoNote + packNote + skipNote);
-		phase = Phase.FINISHING;
-		finishTicks = 60;
+		String missingNote = missingStyled.length() > 0 ? "；缺少：" + missingStyled : "";
+		message(requesterName + " 拾取完毕：" + styledAll + missingNote + cargoNote + packNote + skipNote);
+		if (usedCargoNames.isEmpty() && cargoName == null) {
+			// 一件货都没交接过，不需要等出货假人下线，直接结束
+			done = true;
+		} else {
+			phase = Phase.FINISHING;
+			finishTicks = 60;
+		}
 	}
 
 	private void fail(String reason) {
