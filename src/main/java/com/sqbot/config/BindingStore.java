@@ -2,7 +2,10 @@ package com.sqbot.config;
 
 import java.nio.file.Path;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 import com.google.gson.JsonElement;
@@ -33,6 +36,17 @@ public final class BindingStore {
 	 */
 	public static String cargoOf(UUID playerId) {
 		return BINDINGS.get(playerId);
+	}
+
+	/** 所有玩家绑定的专属出货假人名字（小写、去重）；给重启后的首次兼容认领用。 */
+	public static Set<String> boundCargoNames() {
+		Set<String> names = new HashSet<>();
+		for (String name : BINDINGS.values()) {
+			if (name != null && !name.isBlank()) {
+				names.add(name.toLowerCase(Locale.ROOT));
+			}
+		}
+		return names;
 	}
 
 	public static String pickerOf(UUID playerId) {

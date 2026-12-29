@@ -9,6 +9,7 @@ import java.util.Map;
 import java.util.Set;
 
 import com.sqbot.SqBotMod;
+import com.sqbot.config.BindingStore;
 import com.sqbot.util.Json;
 
 import com.google.gson.JsonArray;
@@ -48,6 +49,8 @@ public final class FakePlayers {
 	/** 启动后等待驻留假人上线的最长时间（tick）：5 分钟。 */
 	private static final int ADOPT_GRACE_TICKS = 6000;
 	private static int adoptGraceTicks;
+	/** 首次升级到带持久化归属的版本时（sq_owned.json 还没有记录），按绑定名/botN 规则兼容认领一次。 */
+	private static boolean legacyAdoption;
 
 	private FakePlayers() {
 	}
@@ -97,6 +100,7 @@ public final class FakePlayers {
 		OWNED.clear();
 		RESTORABLE.clear();
 		adoptGraceTicks = 0;
+		legacyAdoption = false;
 	}
 
 	/** 重启后在线假人是否还是 Carpet 假人（按类名识别，不依赖编译期 Carpet API）。 */
@@ -154,6 +158,11 @@ public final class FakePlayers {
 			SqBotMod.LOGGER.info("[sq] 读取到上次被模组接管的出货假人 {} 个，等待驻留假人上线后自动认领",
 					RESTORABLE.size());
 		}
+		// 没有历史归属文件（老版本升级上来）：这轮启动按“绑定名 + 后缀数字 / botN”兼容认领在线假人一次
+		legacyAdoption = RESTORABLE.isEmpty();
+		if (legacyAdoption) {
+			SqBotMod.LOGGER.info("[sq] 没有出货假人归属记录，本轮启动将按绑定名/botN 规则兼容认领已在线的模组出货假人");
+		}
 	}
 
 	/**
@@ -167,31 +176,73 @@ public final class FakePlayers {
 		if (adoptGraceTicks > 0) {
 			adoptGraceTicks--;
 		}
-		if (RESTORABLE.isEmpty()) {
+		boolean legacyWindow = legacyAdoption && adoptGraceTicks > 0;
+		if (RESTORABLE.isEmpty() && !legacyWindow) {
 			return;
 		}
 		List<String> adopted = new ArrayList<>();
 		for (ServerPlayer player : server.getPlayerList().getPlayers()) {
 			String k = key(player.getScoreboardName());
-			if (!RESTORABLE.contains(k) || !isFakePlayer(player)) {
+			boolean known = RESTORABLE.contains(k);
+			boolean legacyMatch = legacyWindow && isLegacyCargoName(k);
+			if ((!known && !legacyMatch) || !isFakePlayer(player)) {
+				continue;
+			}
+			Integer already = OWNED.get(k);
+			if (already != null && already == player.getId()) {
 				continue;
 			}
 			OWNED.put(k, player.getId());
 			adopted.add(k);
 			resetPhysics(player);
-			SqBotMod.LOGGER.info("[sq] 重启后识别到已在线的出货假人【{}】，自动接管，无需重新召唤",
-					player.getScoreboardName());
+			SqBotMod.LOGGER.info("[sq] 重启后识别到已在线的出货假人【{}】（{}），自动接管，无需重新召唤",
+					player.getScoreboardName(), legacyMatch && !known ? "按绑定名/编号规则兼容认领" : "按上次归属名单认领");
 		}
 		if (!adopted.isEmpty()) {
 			RESTORABLE.removeAll(adopted);
 			saveOwned();
 		}
-		if (adoptGraceTicks <= 0 && !RESTORABLE.isEmpty()) {
-			SqBotMod.LOGGER.info("[sq] 上次记录的 {} 个出货假人没有随服务器恢复上线，不再等待自动接管",
-					RESTORABLE.size());
-			RESTORABLE.clear();
-			saveOwned();
+		if (adoptGraceTicks <= 0) {
+			if (!RESTORABLE.isEmpty()) {
+				SqBotMod.LOGGER.info("[sq] 上次记录的 {} 个出货假人没有随服务器恢复上线，不再等待自动接管",
+						RESTORABLE.size());
+				RESTORABLE.clear();
+				saveOwned();
+			}
+			legacyAdoption = false;
 		}
+	}
+
+	/** 首次兼容认领：名字是 bot<数字>，或某个绑定出货假人名字本身/加数字后缀（sf、sf1、sf2…）。 */
+	private static boolean isLegacyCargoName(String lowerName) {
+		if (lowerName == null || lowerName.isEmpty()) {
+			return false;
+		}
+		if (lowerName.startsWith("bot") && lowerName.length() > 3 && allDigits(lowerName.substring(3))) {
+			return true;
+		}
+		for (String bound : BindingStore.boundCargoNames()) {
+			if (lowerName.equals(bound)) {
+				return true;
+			}
+			if (lowerName.startsWith(bound) && lowerName.length() > bound.length()
+					&& allDigits(lowerName.substring(bound.length()))) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private static boolean allDigits(String text) {
+		if (text.isEmpty()) {
+			return false;
+		}
+		for (int i = 0; i < text.length(); i++) {
+			if (!Character.isDigit(text.charAt(i))) {
+				return false;
+			}
+		}
+		return true;
 	}
 
 	private static String key(String name) {
