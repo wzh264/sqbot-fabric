@@ -1,6 +1,8 @@
 package com.sqbot;
 
 import com.sqbot.command.SqCommand;
+import com.sqbot.bot.BotRegistry;
+import com.sqbot.bot.FakePlayers;
 import com.sqbot.config.BindingStore;
 import com.sqbot.region.RegionStore;
 import com.sqbot.task.FetchManager;
@@ -16,7 +18,7 @@ import org.slf4j.LoggerFactory;
 public final class SqBotMod implements ModInitializer {
 	public static final String MOD_ID = "sqbot";
 	/** 与 gradle.properties 里的 mod_version 保持一致，/sq 开头会回显，方便确认服务端装的是哪一版。 */
-	public static final String VERSION = "1.2.37";
+	public static final String VERSION = "1.2.38";
 	public static final Logger LOGGER = LoggerFactory.getLogger("sqbot");
 
 	private static MinecraftServer server;
@@ -31,6 +33,8 @@ public final class SqBotMod implements ModInitializer {
 			server = s;
 			RegionStore.load();
 			BindingStore.load();
+			BotRegistry.loadHomes();
+			FakePlayers.loadOwned();
 			LOGGER.info("SQ Bot 已加载：{} 个拾取区域", RegionStore.regions().size());
 		});
 

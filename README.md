@@ -20,7 +20,7 @@ Minecraft **26.3 / Fabric**（Loader 0.20.1+，Fabric API 0.170.0+26.3，Java 25
 ## 安装
 
 1. 服务端装好 Fabric Loader、Fabric API、Carpet。
-2. 把 `build/libs/sqbot-1.2.37.jar` 放进 `mods/`。
+2. 把 `build/libs/sqbot-1.2.38.jar` 放进 `mods/`。
 3. 重启服务器。
 
 ## 指令
@@ -55,6 +55,8 @@ Minecraft **26.3 / Fabric**（Loader 0.20.1+，Fabric API 0.170.0+26.3，Java 25
 ## 运行规则
 
 **谁来取货**：永远是常驻拾取假人 `sqbot`（`/sq spawn` 可以提前把它摆在仓库门口）。任务开始时如果它不在线，模组会**自动用 Carpet 的 `/player sqbot spawn` 召唤它**（60 tick 没上线就报「召唤超时」终止任务），所以不需要管理员事先 `/sq spawn`。**召唤位置（1.2.26 起）**：发起者就在同一个维度时，召在发起者附近的可站立位置（脚下、头顶或正下方最多 64 格的地面），让它从玩家身边走过去，不再直接出现在箱子旁；只有发起者不在这个维度（或控制台任务）才退回到第一个有合格站位的箱子旁。**在线的 sqbot 永远不自动重召/瞬移**：走不到目标就跳过箱子，全部走不到时任务终止并提示把 sqbot 带到仓库旁。
+
+**重启后自动接管（1.2.38 起）**：服务器装了假人驻留、重启后把 `sqbot` 和出货假人恢复在线时，模组启动后会在每个 tick 扫描在线假人（按 Carpet 假人类名识别，真实玩家不碰）：自动把在线的 `sqbot` 登记为常驻拾取假人（初始召唤点沿用 `sq_homes.json`，没有记录就把当前位置记为初始点），把 `sq_owned.json` 里记录过、现在又在线的出货假人重新认领为模组自己的（并清掉旧 `NoGravity`/飞行状态）。**不需要再去指定位置重新输入 `/sq spawn`**。
 
 **货装给谁**：
 
@@ -153,8 +155,10 @@ Minecraft **26.3 / Fabric**（Loader 0.20.1+，Fabric API 0.170.0+26.3，Java 25
 |---|---|
 | `config/sqbot/sq_regions.json` | 区域列表：对角坐标、注释、维度，增删区域立即写盘 |
 | `config/sqbot/sq_bindings.json` | 玩家 UUID → 专属出货假人名字 |
+| `config/sqbot/sq_homes.json` | 常驻假人（sqbot 等）的初始召唤点：维度 + 坐标（1.2.38 起；重启后回初始点、识别 sqbot 用） |
+| `config/sqbot/sq_owned.json` | 当前被模组接管的出货假人名字（1.2.38 起；重启后驻留假人在线时自动认领，下线/换人时更新） |
 
-假人本身不写进配置文件：名字只记在内存里，背包由 Carpet 的 playerdata 保存。重启后假人不会自动回来，要么等任务按需召唤，要么管理员 `/sq spawn`。
+假人本体和背包仍由 Carpet 的 playerdata 保存。**重启后假人不会由本模组重新召唤**（除非任务需要且它不在线）；但如果服务器的假人驻留功能把它们恢复上线，模组会自动接管认领（见上文「重启后自动接管」），不会把它们当成玩家自己召的假人而跳过。驻留假人 5 分钟内没有上线就不再等待认领，避免以后玩家手动召唤同名假人被误认。
 
 ## 实现说明与已知限制
 
@@ -178,8 +182,7 @@ Minecraft **26.3 / Fabric**（Loader 0.20.1+，Fabric API 0.170.0+26.3，Java 25
 ./gradlew build
 ```
 
-产物：`build/libs/sqbot-1.2.37.jar`
-
+产物：`build/libs/sqbot-1.2.38.jar`
 
 
 

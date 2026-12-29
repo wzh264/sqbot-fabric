@@ -1,8 +1,19 @@
 package com.sqbot.bot;
 
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
+
+import com.sqbot.SqBotMod;
+import com.sqbot.util.Json;
+
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
 
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.network.DisconnectionDetails;
@@ -32,6 +43,11 @@ public final class FakePlayers {
 	 * 才允许往它背包里放物品、才允许把它下线。</p>
 	 */
 	private static final Map<String, Integer> OWNED = new HashMap<>();
+	/** 服务器重启前被模组接管、这轮启动后等待“驻留假人上线”再认领的名字（小写）。 */
+	private static final Set<String> RESTORABLE = new HashSet<>();
+	/** 启动后等待驻留假人上线的最长时间（tick）：5 分钟。 */
+	private static final int ADOPT_GRACE_TICKS = 6000;
+	private static int adoptGraceTicks;
 
 	private FakePlayers() {
 	}
@@ -40,6 +56,8 @@ public final class FakePlayers {
 	public static void markOwned(ServerPlayer player) {
 		if (player != null) {
 			OWNED.put(key(player.getScoreboardName()), player.getId());
+			RESTORABLE.remove(key(player.getScoreboardName()));
+			saveOwned();
 		}
 	}
 
@@ -71,11 +89,109 @@ public final class FakePlayers {
 	public static void forgetOwned(String name) {
 		if (name != null) {
 			OWNED.remove(key(name));
+			saveOwned();
 		}
 	}
 
 	public static void clearOwned() {
 		OWNED.clear();
+		RESTORABLE.clear();
+		adoptGraceTicks = 0;
+	}
+
+	/** 重启后在线假人是否还是 Carpet 假人（按类名识别，不依赖编译期 Carpet API）。 */
+	public static boolean isFakePlayer(ServerPlayer player) {
+		if (player == null) {
+			return false;
+		}
+		for (Class<?> type = player.getClass(); type != null && type != ServerPlayer.class;
+				type = type.getSuperclass()) {
+			String name = type.getName();
+			if (name.contains("EntityPlayerMPFake") || name.contains("FakePlayer") || name.startsWith("carpet.patches.")) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private static java.nio.file.Path ownedFile() {
+		return Json.configFile("sq_owned.json");
+	}
+
+	/** 把当前模组接管的出货假人名字写入 sq_owned.json（服务器重启后被驻留恢复时用来认领）。 */
+	private static void saveOwned() {
+		JsonObject root = new JsonObject();
+		JsonArray names = new JsonArray();
+		List<String> sorted = new ArrayList<>(OWNED.keySet());
+		sorted.sort(String::compareTo);
+		for (String name : sorted) {
+			names.add(name);
+		}
+		root.add("names", names);
+		Json.write(ownedFile(), root);
+	}
+
+	/** 服务器启动时读上次的归属名单，等这些假人随驻留上线后自动认领。 */
+	public static void loadOwned() {
+		OWNED.clear();
+		RESTORABLE.clear();
+		adoptGraceTicks = ADOPT_GRACE_TICKS;
+		JsonObject root = Json.read(ownedFile());
+		JsonElement names = root.get("names");
+		if (names != null && names.isJsonArray()) {
+			for (JsonElement element : names.getAsJsonArray()) {
+				try {
+					String name = element.getAsString();
+					if (name != null && !name.isBlank()) {
+						RESTORABLE.add(key(name));
+					}
+				} catch (Exception ignored) {
+					// 单个坏条目跳过
+				}
+			}
+		}
+		if (!RESTORABLE.isEmpty()) {
+			SqBotMod.LOGGER.info("[sq] 读取到上次被模组接管的出货假人 {} 个，等待驻留假人上线后自动认领",
+					RESTORABLE.size());
+		}
+	}
+
+	/**
+	 * 每 tick 调用：服务器重启后，驻留/恢复出来的同名假人上线时自动认领为模组自己的出货假人，
+	 * 不用管理员再 /sq spawn 或重新指定位置。
+	 */
+	public static void adoptOwned(MinecraftServer server) {
+		if (server == null) {
+			return;
+		}
+		if (adoptGraceTicks > 0) {
+			adoptGraceTicks--;
+		}
+		if (RESTORABLE.isEmpty()) {
+			return;
+		}
+		List<String> adopted = new ArrayList<>();
+		for (ServerPlayer player : server.getPlayerList().getPlayers()) {
+			String k = key(player.getScoreboardName());
+			if (!RESTORABLE.contains(k) || !isFakePlayer(player)) {
+				continue;
+			}
+			OWNED.put(k, player.getId());
+			adopted.add(k);
+			resetPhysics(player);
+			SqBotMod.LOGGER.info("[sq] 重启后识别到已在线的出货假人【{}】，自动接管，无需重新召唤",
+					player.getScoreboardName());
+		}
+		if (!adopted.isEmpty()) {
+			RESTORABLE.removeAll(adopted);
+			saveOwned();
+		}
+		if (adoptGraceTicks <= 0 && !RESTORABLE.isEmpty()) {
+			SqBotMod.LOGGER.info("[sq] 上次记录的 {} 个出货假人没有随服务器恢复上线，不再等待自动接管",
+					RESTORABLE.size());
+			RESTORABLE.clear();
+			saveOwned();
+		}
 	}
 
 	private static String key(String name) {

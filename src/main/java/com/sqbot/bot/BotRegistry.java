@@ -11,9 +11,15 @@ import java.util.Map;
 import java.util.UUID;
 
 import com.sqbot.SqBotMod;
+import com.sqbot.util.Json;
+
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
 
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.registries.Registries;
 import net.minecraft.network.chat.Component;
+import net.minecraft.resources.Identifier;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
@@ -25,7 +31,8 @@ import net.minecraft.world.phys.Vec3;
  * 常驻拾取假人表。所有假人都是 Carpet 假人，召唤走 {@code /player <名字> spawn}，
  * 因为 Carpet 延迟一个 tick 才登录，召唤请求先挂起，由 {@link #tick(MinecraftServer)} 轮询确认。
  *
- * <p>只记名字，不写配置文件；重启后由任务在需要时按需召唤，或用 {@code /sq spawn} 手动召唤。</p>
+ * <p>初始召唤点写入 config/sqbot/sq_homes.json；服务器重启后如果驻留的假人已经在线，
+ * 会在 tick 里自动登记接管为常驻拾取假人，不需要管理员再 {@code /sq spawn}。</p>
  */
 public final class BotRegistry {
 	public static final String SQBOT = "sqbot";
@@ -94,8 +101,84 @@ public final class BotRegistry {
 		PENDING.removeIf(pending -> key(pending.name).equals(lower));
 		PENDING.add(new Pending(name, requester == null ? null : requester.getUUID(), 60));
 		HOMES.put(lower, new Home(level.dimension(), pos));
+		saveHomes();
 		FakePlayers.request(server, level, name, pos);
 		return true;
+	}
+
+	private static java.nio.file.Path homeFile() {
+		return Json.configFile("sq_homes.json");
+	}
+
+	/** 服务器启动时读入常驻假人的初始召唤点（重启后回初始点仍有效）。 */
+	public static void loadHomes() {
+		HOMES.clear();
+		JsonObject root = Json.read(homeFile());
+		JsonElement homes = root.get("homes");
+		if (homes == null || !homes.isJsonObject()) {
+			return;
+		}
+		for (Map.Entry<String, JsonElement> entry : homes.getAsJsonObject().entrySet()) {
+			try {
+				JsonObject obj = entry.getValue().getAsJsonObject();
+				Identifier id = Identifier.parse(obj.get("dimension").getAsString());
+				ResourceKey<Level> dimension = ResourceKey.create(Registries.DIMENSION, id);
+				Vec3 pos = new Vec3(obj.get("x").getAsDouble(), obj.get("y").getAsDouble(),
+						obj.get("z").getAsDouble());
+				HOMES.put(entry.getKey().toLowerCase(Locale.ROOT), new Home(dimension, pos));
+			} catch (Exception e) {
+				SqBotMod.LOGGER.warn("[sq] 跳过一个无效的常驻假人初始点 {}: {}", entry.getKey(), e.toString());
+			}
+		}
+	}
+
+	private static void saveHomes() {
+		JsonObject root = new JsonObject();
+		JsonObject homes = new JsonObject();
+		for (Map.Entry<String, Home> entry : HOMES.entrySet()) {
+			JsonObject obj = new JsonObject();
+			obj.addProperty("dimension", entry.getValue().dimension().identifier().toString());
+			obj.addProperty("x", entry.getValue().pos().x);
+			obj.addProperty("y", entry.getValue().pos().y);
+			obj.addProperty("z", entry.getValue().pos().z);
+			homes.add(entry.getKey(), obj);
+		}
+		root.add("homes", homes);
+		Json.write(homeFile(), root);
+	}
+
+	/**
+	 * 每 tick 调用：服务器重启后，驻留/恢复出来的常驻假人（名字是 sqbot，或 sq_homes.json 里记过的名字）
+	 * 已经在线的，自动登记成常驻拾取假人；sqbot 没有记录时把当前位置记为初始召唤点。
+	 */
+	public static void adoptExisting(MinecraftServer server) {
+		if (server == null) {
+			return;
+		}
+		for (ServerPlayer player : server.getPlayerList().getPlayers()) {
+			if (!FakePlayers.isFakePlayer(player)) {
+				continue;
+			}
+			String lower = key(player.getScoreboardName());
+			if (lower == null || lower.isEmpty() || isPending(lower)) {
+				continue;
+			}
+			Bot current = get(player.getScoreboardName());
+			if (current != null && current.player() == player) {
+				continue;
+			}
+			boolean designated = SQBOT.equals(lower) || HOMES.containsKey(lower);
+			if (!designated) {
+				continue;
+			}
+			register(Bot.of(player));
+			if (!HOMES.containsKey(lower)) {
+				HOMES.put(lower, new Home(player.level().dimension(), player.position()));
+				saveHomes();
+			}
+			SqBotMod.LOGGER.info("[sq] 重启后识别到已在线的常驻拾取假人【{}】（维度 {}），自动接管，无需重新 /sq spawn",
+					player.getScoreboardName(), player.level().dimension().identifier());
+		}
 	}
 
 	/**
@@ -178,6 +261,7 @@ public final class BotRegistry {
 		PENDING.removeIf(pending -> key(pending.name).equals(lower));
 		BOTS.remove(lower);
 		HOMES.remove(lower);
+		saveHomes();
 		ServerPlayer player = FakePlayers.find(server, name);
 		if (player == null) {
 			return false;

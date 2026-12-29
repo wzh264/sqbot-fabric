@@ -87,6 +87,10 @@ public final class FetchManager {
 	}
 
 	public static void tick(MinecraftServer server) {
+		// 重启后驻留/恢复出来的假人已经在线：先自动认领（sqbot 常驻拾取假人、模组自己的出货假人），
+		// 不需要管理员再 /sq spawn 或重新指定位置。
+		BotRegistry.adoptExisting(server);
+		FakePlayers.adoptOwned(server);
 		BotRegistry.tick(server);
 
 		for (Bot bot : new ArrayList<>(BotRegistry.all())) {
