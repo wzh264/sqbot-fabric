@@ -1,6 +1,9 @@
 package com.sqbot.command;
 
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.function.Predicate;
 
 import com.mojang.brigadier.CommandDispatcher;
@@ -14,6 +17,7 @@ import com.sqbot.config.BindingStore;
 import com.sqbot.container.ContainerScanner;
 import com.sqbot.region.RegionStore;
 import com.sqbot.region.WarehouseRegion;
+import com.sqbot.task.FetchRequest;
 import com.sqbot.task.FetchManager;
 import com.sqbot.util.Text;
 
@@ -120,7 +124,7 @@ public final class SqCommand {
 		entry(source, "版本", "服务端当前运行 sqbot " + com.sqbot.SqBotMod.VERSION);
 
 		section(source, "【取货任务】");
-		entry(source, "/sq <物品> <数量>", "发起拾取任务，物品直接写名字：不死图腾、钻石、橡木木板都行，也可以写 totem_of_undying");
+		entry(source, "/sq <物品> <数量> [<物品> <数量> ...]", "发起拾取任务，可一次写多种物品，例如 /sq 石头 1 玻璃 1；物品直接写名字：不死图腾、钻石、橡木木板都行，也可以写 totem_of_undying。按书写顺序逐种取，整条任务由 sqbot 共用同一个出货假人连续收货");
 		entry(source, "/sq stop", "终止自己的拾取任务，不用填名字");
 		entry(source, "/sq stop <玩家名>", "[管理员] 终止指定玩家的任务");
 		entry(source, "/sq stop all", "[管理员] 终止全部玩家的任务");
@@ -140,7 +144,7 @@ public final class SqCommand {
 		entry(source, "/sq despawn [名字]", "[管理员] 让指定常驻拾取假人下线，缺省 sqbot");
 
 		section(source, "【调试】");
-		entry(source, "/sq debug <物品> <数量>", "[管理员] 用控制台身份跑一次任务，物品写法同上");
+		entry(source, "/sq debug <物品> <数量> [<物品> <数量> ...]", "[管理员] 用控制台身份跑一次任务，物品写法同上，也支持一次多种物品");
 		entry(source, "/sq probe [坐标]", "[管理员] 体检某个方块：在不在区域里、区块加载没、是不是白名单容器、里面有什么物品；不填坐标就查自己脚下");
 		entry(source, "/sq help", "显示这份帮助");
 
@@ -167,61 +171,147 @@ public final class SqCommand {
 		source.sendSuccess(() -> line, false);
 	}
 
+	private static final String FETCH_USAGE = "用法：/sq <物品> <数量> [<物品> <数量> ...]，例如 /sq 石头 1 玻璃 1";
+	private static final String DEBUG_USAGE = "用法：/sq debug <物品> <数量> [<物品> <数量> ...]，例如 /sq debug 石头 1 玻璃 1";
+
+	private record ParsedSuffix(List<FetchRequest> requests, String error) {
+	}
+
 	/**
-	 * 把 "/sq 物品名 数量" 的整行参数拆成「物品名」和「数量」。
+	 * 把 "/sq 物品 数量 [物品 数量 ...]" 解析成按顺序的多种物品需求。
 	 *
-	 * <p>数量取最后一个纯数字片段，前面全部算物品名（所以物品名里可以带空格，中文名也能直接用）。
-	 * 拆不出来就返回 null，由调用方提示用法。</p>
+	 * <p>物品名可以带空格（如 redstone repeater），每个物品名后面跟一个纯数字数量。
+	 * 解析时会用已注册的物品名去匹配，所以物品名本身含数字（如音乐唱片 13）也能正确拆开；
+	 * 多个切分都可行时优先能让整串都解析成功的那个。解析失败抛出带中文说明的异常。</p>
 	 */
-	private static String[] splitRequest(String raw) {
+	private static List<FetchRequest> parseRequests(String raw, String usage) {
 		if (raw == null) {
-			return null;
+			throw new IllegalArgumentException(usage);
 		}
 		String text = raw.trim();
 		if (text.isEmpty()) {
-			return null;
+			throw new IllegalArgumentException(usage);
 		}
 		String[] tokens = text.split("[\\s\\u3000]+");
 		if (tokens.length < 2) {
+			throw new IllegalArgumentException("缺少数量；" + usage);
+		}
+		ParsedSuffix parsed = parseSuffix(tokens, 0, new HashMap<>(), usage);
+		if (parsed.requests == null) {
+			throw new IllegalArgumentException(parsed.error == null ? usage : parsed.error);
+		}
+		return parsed.requests;
+	}
+
+	private static ParsedSuffix parseSuffix(String[] tokens, int start, Map<Integer, ParsedSuffix> memo, String usage) {
+		ParsedSuffix cached = memo.get(start);
+		if (cached != null) {
+			return cached;
+		}
+		if (start == tokens.length) {
+			ParsedSuffix ok = new ParsedSuffix(new ArrayList<>(), null);
+			memo.put(start, ok);
+			return ok;
+		}
+		String error = null;
+		for (int amountIndex = start + 1; amountIndex < tokens.length; amountIndex++) {
+			Integer amount = tryParseAmount(tokens[amountIndex]);
+			if (amount == null) {
+				continue;
+			}
+			String name = joinTokens(tokens, start, amountIndex);
+			Item item = resolveItem(name);
+			if (item == null) {
+				continue;
+			}
+			if (amount <= 0 || amount > 1000000) {
+				if (error == null) {
+					error = "数量必须在 1 到 1000000 之间（" + name + " 后面的数字是 " + amount + "）；" + usage;
+				}
+				continue;
+			}
+			ParsedSuffix rest = parseSuffix(tokens, amountIndex + 1, memo, usage);
+			if (rest.requests != null) {
+				List<FetchRequest> result = new ArrayList<>();
+				result.add(new FetchRequest(item, displayName(item), amount));
+				result.addAll(rest.requests);
+				ParsedSuffix ok = new ParsedSuffix(result, null);
+				memo.put(start, ok);
+				return ok;
+			}
+			if (error == null && rest.error != null) {
+				error = rest.error;
+			}
+		}
+		if (error == null) {
+			error = diagnoseRequest(tokens, start, usage);
+		}
+		ParsedSuffix failed = new ParsedSuffix(null, error);
+		memo.put(start, failed);
+		return failed;
+	}
+
+	private static Integer tryParseAmount(String token) {
+		if (token == null || token.isEmpty()) {
 			return null;
 		}
-		int amount;
 		try {
-			amount = Integer.parseInt(tokens[tokens.length - 1]);
+			return Integer.valueOf(token);
 		} catch (NumberFormatException e) {
 			return null;
 		}
-		if (amount <= 0 || amount > 1000000) {
-			return null;
-		}
-		StringBuilder name = new StringBuilder();
-		for (int i = 0; i < tokens.length - 1; i++) {
-			if (i > 0) {
-				name.append(' ');
-			}
-			name.append(tokens[i]);
-		}
-		String itemName = name.toString().trim();
-		if (itemName.isEmpty()) {
-			return null;
-		}
-		return new String[] { itemName, Integer.toString(amount) };
 	}
+
+	private static String joinTokens(String[] tokens, int from, int to) {
+		StringBuilder text = new StringBuilder();
+		for (int i = from; i < to; i++) {
+			if (i > from) {
+				text.append(' ');
+			}
+			text.append(tokens[i]);
+		}
+		return text.toString();
+	}
+
+	/** 解析失败时尽量指出是哪一段物品名不认识或哪一段缺了数量。 */
+	private static String diagnoseRequest(String[] tokens, int start, String usage) {
+		if (start >= tokens.length) {
+			return usage;
+		}
+		int pos = start;
+		boolean sawAmount = false;
+		for (int i = start + 1; i < tokens.length; i++) {
+			Integer amount = tryParseAmount(tokens[i]);
+			if (amount == null) {
+				continue;
+			}
+			String name = joinTokens(tokens, pos, i);
+			Item item = resolveItem(name);
+			if (item == null) {
+				return "未知物品：" + name + "；" + usage;
+			}
+			if (amount <= 0 || amount > 1000000) {
+				return "数量必须在 1 到 1000000 之间（" + name + " 后面的数字是 " + amount + "）；" + usage;
+			}
+			sawAmount = true;
+			pos = i + 1;
+		}
+		if (pos < tokens.length) {
+			String tail = joinTokens(tokens, pos, tokens.length);
+			return (sawAmount ? "格式错误：" : "缺少数量：") + tail + "；" + usage;
+		}
+		return usage;
+	}
+
 	private static int fetch(com.mojang.brigadier.context.CommandContext<CommandSourceStack> context)
 			throws com.mojang.brigadier.exceptions.CommandSyntaxException {
 		CommandSourceStack source = context.getSource();
 		ServerPlayer player = source.getPlayerOrException();
-		String[] parts = splitRequest(StringArgumentType.getString(context, "request"));
-		if (parts == null) {
-			source.sendFailure(Component.literal("用法：/sq <物品> <数量>，例如 /sq 不死图腾 64"));
-			return 0;
-		}
-		String itemText = parts[0];
-		int amount = Integer.parseInt(parts[1]);
-
-		Item item = resolveItem(itemText);
-		if (item == null) {
-			source.sendFailure(Component.literal("未知物品：" + itemText));
+		List<FetchRequest> requests;
+		try {
+			requests = parseRequests(StringArgumentType.getString(context, "request"), FETCH_USAGE);
+		} catch (IllegalArgumentException e) {
+			source.sendFailure(Component.literal(e.getMessage()));
 			return 0;
 		}
 		if (FetchManager.hasTask(player.getUUID())) {
@@ -229,18 +319,29 @@ public final class SqCommand {
 			return 0;
 		}
 
-		String label = displayName(item);
-		boolean queued = FetchManager.submit(source.getServer(), player, item, label, amount);
+		boolean queued = FetchManager.submit(source.getServer(), player, requests);
 		if (!queued) {
 			source.sendFailure(Component.literal("任务提交失败"));
 			return 0;
 		}
 
+		String summary = requestSummary(requests);
 		String cargo = BindingStore.cargoOf(player.getUUID());
 		String cargoLabel = cargo != null ? "你绑定的出货假人【" + cargo + "】" : "出货假人 bot1（装满自动换 bot2、bot3……）";
-		source.sendSuccess(() -> Text.styled("已提交拾取任务：" + Text.green(label + " × " + amount)
+		source.sendSuccess(() -> Text.styled("已提交拾取任务：" + summary
 				+ "，由拾取假人【sqbot】取货，装进 " + cargoLabel), false);
 		return 1;
+	}
+
+	private static String requestSummary(List<FetchRequest> requests) {
+		StringBuilder summary = new StringBuilder();
+		for (FetchRequest request : requests) {
+			if (summary.length() > 0) {
+				summary.append("、");
+			}
+			summary.append(Text.green(request.label() + " × " + request.amount()));
+		}
+		return summary.toString();
 	}
 
 	private static final java.util.Map<String, Item> NAME_INDEX = new java.util.HashMap<>();
@@ -825,23 +926,16 @@ public final class SqCommand {
 
 	private static int debugFetch(com.mojang.brigadier.context.CommandContext<CommandSourceStack> context) {
 		CommandSourceStack source = context.getSource();
-		String[] parts = splitRequest(StringArgumentType.getString(context, "request"));
-		if (parts == null) {
-			source.sendFailure(Component.literal("用法：/sq debug <物品> <数量>，例如 /sq debug 不死图腾 3"));
+		List<FetchRequest> requests;
+		try {
+			requests = parseRequests(StringArgumentType.getString(context, "request"), DEBUG_USAGE);
+		} catch (IllegalArgumentException e) {
+			source.sendFailure(Component.literal(e.getMessage()));
 			return 0;
 		}
-		String itemText = parts[0];
-		int amount = Integer.parseInt(parts[1]);
-
-		Item target = resolveItem(itemText);
-		if (target == null) {
-			source.sendFailure(Component.literal("未知物品：" + itemText));
-			return 0;
-		}
-		String label = displayName(target);
-		FetchManager.submitConsole(source.getServer(), source.getLevel(), target,
-				label, amount);
-		source.sendSuccess(() -> Text.styled("已提交控制台调试任务：" + Text.green(label + " × " + amount)), true);
+		FetchManager.submitConsole(source.getServer(), source.getLevel(), requests);
+		String summary = requestSummary(requests);
+		source.sendSuccess(() -> Text.styled("已提交控制台调试任务：" + summary), true);
 		return 1;
 	}
 

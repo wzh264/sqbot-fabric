@@ -3,7 +3,9 @@ package com.sqbot.task;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.Iterator;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 
 import com.sqbot.SqBotMod;
@@ -33,7 +35,7 @@ import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.phys.Vec3;
 
 /**
- * 单个玩家的拾取任务。
+ * 单个玩家的拾取任务（一条指令可以包含多种物品，按书写顺序逐种取）。
  *
  * <p>流程：扫描区域 → 排序箱子 → 拾取假人走到箱子旁 → 模拟开箱 → 直接读取容器取货
  * → 装盒 → 转移给 Carpet 出货假人 → 出货假人满就下线换下一个
@@ -55,10 +57,18 @@ public final class FetchTask {
 	 * 发起任务的玩家在哪个维度都无所谓——以前要求玩家和假人同维度，玩家去皮界就发不了任务。
 	 */
 	private ServerLevel level;
-	private final Item item;
-	private final String itemLabel;
-	private final int needTotal;
-	private final boolean packMode;
+	/** 这条任务要取的全部物品，按玩家书写的顺序依次执行。 */
+	private final List<FetchRequest> requests;
+	/** 已经成功取完的物品结果；全部结束后用于汇总提示。 */
+	private final List<ItemResult> results = new ArrayList<>();
+	/** 当前取到第几种物品（0 起）。 */
+	private int requestIndex;
+	private Item item;
+	private String itemLabel;
+	private int needTotal;
+	private boolean packMode;
+	/** 这条任务里真正用过、收过货的出货假人名字（按顺序去重），最后提示货在哪些假人身上。 */
+	private final Set<String> usedCargoNames = new LinkedHashSet<>();
 	/** 之前每 tick 最多检查几个容器槽位，决定开箱取货的节奏（1 = 一 tick 一格）。 */
 	private static final int SLOTS_PER_TICK = 1;
 	/** 每个区域扫描前最多强制加载多少个区块，超过就不强行加载。 */
@@ -111,21 +121,60 @@ public final class FetchTask {
 	private boolean cancelled;
 
 	public FetchTask(MinecraftServer server, ServerPlayer requester, ServerLevel level, Item item, String itemLabel, int needTotal) {
-		this(server, requester.getUUID(), requester.getScoreboardName(), level, item, itemLabel, needTotal);
+		this(server, requester, level, List.of(new FetchRequest(item, itemLabel, needTotal)));
+	}
+
+	public FetchTask(MinecraftServer server, ServerPlayer requester, ServerLevel level, List<FetchRequest> requests) {
+		this(server, requester.getUUID(), requester.getScoreboardName(), level, requests);
 	}
 
 	public FetchTask(MinecraftServer server, UUID requesterId, String requesterName, ServerLevel level, Item item,
 			String itemLabel, int needTotal) {
+		this(server, requesterId, requesterName, level, List.of(new FetchRequest(item, itemLabel, needTotal)));
+	}
+
+	public FetchTask(MinecraftServer server, UUID requesterId, String requesterName, ServerLevel level,
+			List<FetchRequest> requests) {
+		if (requests == null || requests.isEmpty()) {
+			throw new IllegalArgumentException("至少需要一种物品");
+		}
 		this.server = server;
 		this.requesterId = requesterId;
 		this.requesterName = requesterName;
 		this.level = level;
-		this.item = item;
-		this.itemLabel = itemLabel;
-		this.needTotal = needTotal;
+		this.requests = List.copyOf(requests);
+		this.boundCargo = BindingStore.cargoOf(requesterId);
+		prepareRequest(0);
+	}
+
+	/**
+	 * 切到第 {@code index} 种物品并清掉上一种物品的拾取现场状态。
+	 * 出货假人的选择状态（cargoName / cargoSeq）、拾取假人、已用盒子等跨物品状态**不重置**，
+	 * 所以一条多物品指令只会用一个出货假人连续收货，装满才顺延下一个名字。
+	 */
+	private void prepareRequest(int index) {
+		FetchRequest request = requests.get(index);
+		this.requestIndex = index;
+		this.item = request.item();
+		this.itemLabel = request.label();
+		this.needTotal = request.amount();
 		// 目标本身就是潜影盒时没有“装盒”可言（盒子不能再装进盒子），只按个数取空盒
 		this.packMode = !ShulkerBoxes.isShulkerBoxItem(item) && PackingRules.shouldPack(needTotal, item);
-		this.boundCargo = BindingStore.cargoOf(requesterId);
+		boxes.clear();
+		cursor = 0;
+		gotTotal = 0;
+		slotCursor = 0;
+		boxTaken = 0;
+		skippedBoxes = 0;
+		packedItems = 0;
+		packedBoxes = 0;
+		boxShortageWarned = false;
+		phase = Phase.TRAVEL;
+		waitTicks = 0;
+		landingWaitTicks = 0;
+		standCandidates = new ArrayList<>();
+		standIndex = -1;
+		pendingTransfer = false;
 	}
 
 	public UUID requesterId() {
@@ -226,7 +275,8 @@ public final class FetchTask {
 		// 所有箱子都找不到能站人的位置（四周被围死、箱子上方也是方块等）：直接说明原因，
 		// 不再把假人硬塞进/塞到箱子上（旧版会退回到 box.above() 并瞬移过去）。
 		if (!anyStandCandidate()) {
-			fail("区域内找到 " + boxes.size() + " 个目标容器，但它们周围没有能站人的位置（被方块/其它箱子围死），任务终止");
+			fail("区域内找到 " + boxes.size() + " 个 " + Text.green(itemLabel)
+					+ " 的目标容器，但它们周围没有能站人的位置（被方块/其它箱子围死），任务终止");
 			return;
 		}
 
@@ -621,6 +671,7 @@ public final class FetchTask {
 				return;
 			}
 			// 只要还有空位就继续用这只假人（里面已有旧物品也继续接着装）
+			usedCargoNames.add(cargoName);
 			message(requesterName + " 出货假人【" + cargoName + "】已上线，开始收货"
 					+ (hasOldGoods ? "（继续使用已有的物品）" : ""));
 			SqBotMod.LOGGER.info("出货假人 {} 已上线（模组召唤；原有物品：{}；还有空位）", cargoName,
@@ -1166,6 +1217,27 @@ public final class FetchTask {
 			picker.setCurrentBox(null);
 		}
 
+		results.add(new ItemResult(itemLabel, needTotal, gotTotal, packedItems, packedBoxes, skippedBoxes));
+
+		// 还有下一种物品：不结束任务、不交出/下线出货假人，接着扫下一种、接着取。
+		// 同一条指令里的多种物品由同一个出货假人连续收货，装满才会顺延下一个名字。
+		if (requestIndex + 1 < requests.size()) {
+			FetchRequest next = requests.get(requestIndex + 1);
+			message(requesterName + " 已取完 " + Text.green(itemLabel + " × " + gotTotal) + "，接着取 "
+					+ Text.green(next.label() + " × " + next.amount()));
+			prepareRequest(requestIndex + 1);
+			scan();
+			if (done) {
+				return;
+			}
+			if (!anyStandCandidate()) {
+				fail("区域内找到 " + boxes.size() + " 个 " + Text.green(itemLabel)
+						+ " 的目标容器，但它们周围没有能站人的位置（被方块/其它箱子围死），任务终止");
+				return;
+			}
+			return;
+		}
+
 		int cargoSlots = 0;
 		ServerPlayer cargo = currentCargo();
 		if (cargo != null) {
@@ -1176,22 +1248,55 @@ public final class FetchTask {
 			}
 		}
 		long seconds = (System.currentTimeMillis() - startedAt) / 1000L;
-		SqBotMod.LOGGER.info("[sq] 任务完成：{} 需求 {} 个，实际取得 {} 个，出货假人 {} 占用 {} 格，装盒 {} 个（{} 个盒），用时 {} 秒",
-				itemLabel, needTotal, gotTotal, cargoName, cargoSlots, packedItems, packedBoxes, seconds);
-
-		String packNote = "";
-		if (packMode && packedItems > 0) {
-			packNote = "，其中 " + Text.green(packedItems + " 个") + "装进了 " + Text.green(packedBoxes + " 个潜影盒");
+		int totalNeed = 0;
+		int totalGot = 0;
+		int totalPacked = 0;
+		int totalBoxes = 0;
+		int totalSkipped = 0;
+		StringBuilder plainAll = new StringBuilder();
+		StringBuilder styledAll = new StringBuilder();
+		for (ItemResult result : results) {
+			totalNeed += result.need();
+			totalGot += result.got();
+			totalPacked += result.packedItems();
+			totalBoxes += result.packedBoxes();
+			totalSkipped += result.skippedBoxes();
+			if (plainAll.length() > 0) {
+				plainAll.append("、");
+				styledAll.append("、");
+			}
+			plainAll.append(result.label()).append(" × ").append(result.got());
+			styledAll.append(Text.green(result.label() + " × " + result.got()));
 		}
-		String skipNote = skippedBoxes > 0 ? "，中途跳过了 " + skippedBoxes + " 个走不到的箱子" : "";
-		message(requesterName + " 拾取完毕：" + Text.green(itemLabel + " × " + gotTotal)
-				+ (cargoName == null ? "" : "，货在【" + cargoName + "】背包里") + packNote + skipNote);
+		String cargoNames = String.join("、", usedCargoNames);
+		SqBotMod.LOGGER.info("[sq] 任务完成：{}，共 {} 种物品，需求 {} 个，实际取得 {} 个，出货假人 {} 占用 {} 格（当前），装盒 {} 个（{} 个盒），用时 {} 秒",
+				plainAll, results.size(), totalNeed, totalGot, cargoNames.isEmpty() ? "无" : cargoNames, cargoSlots,
+				totalPacked, totalBoxes, seconds);
+
+		String packNote = totalPacked > 0
+				? "，其中 " + Text.green(totalPacked + " 个") + "装进了 " + Text.green(totalBoxes + " 个潜影盒")
+				: "";
+		String skipNote = totalSkipped > 0 ? "，中途跳过了 " + totalSkipped + " 个走不到的箱子" : "";
+		String cargoNote = cargoNames.isEmpty() ? "" : "，货在【" + cargoNames + "】背包里";
+		message(requesterName + " 拾取完毕：" + styledAll + cargoNote + packNote + skipNote);
 		phase = Phase.FINISHING;
 		finishTicks = 60;
 	}
 
 	private void fail(String reason) {
 		message(requesterName + " " + reason);
+		if (requests.size() > 1) {
+			StringBuilder done = new StringBuilder();
+			for (ItemResult result : results) {
+				if (done.length() > 0) {
+					done.append("、");
+				}
+				done.append(result.label()).append(" × ").append(result.got());
+			}
+			message(requesterName + " 多物品任务中止；"
+					+ (done.length() == 0 ? "还没有取完任何物品" : "已取完并交接：" + Text.green(done.toString()))
+					+ "，后面的物品不再继续");
+		}
 		cleanup();
 	}
 
@@ -1220,5 +1325,9 @@ public final class FetchTask {
 			player.sendSystemMessage(component);
 		}
 		SqBotMod.LOGGER.info("[sq] {}", Text.plain(text));
+	}
+
+	/** 一种物品成功取完后的结果，给多物品任务的最终汇总用。 */
+	private record ItemResult(String label, int need, int got, int packedItems, int packedBoxes, int skippedBoxes) {
 	}
 }

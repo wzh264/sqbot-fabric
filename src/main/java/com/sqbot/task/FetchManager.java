@@ -4,6 +4,7 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
@@ -29,12 +30,17 @@ public final class FetchManager {
 	}
 
 	public static boolean submit(MinecraftServer server, ServerPlayer player, Item item, String label, int amount) {
+		return submit(server, player, List.of(new FetchRequest(item, label, amount)));
+	}
+
+	/** 提交一条任务，里面可以按顺序包含多种物品（同一条指令里的物品一起执行、共用一个出货假人）。 */
+	public static boolean submit(MinecraftServer server, ServerPlayer player, List<FetchRequest> requests) {
 		UUID id = player.getUUID();
 		if (BY_PLAYER.containsKey(id)) {
 			return false;
 		}
 		ServerLevel level = player.level();
-		FetchTask task = new FetchTask(server, player, level, item, label, amount);
+		FetchTask task = new FetchTask(server, player, level, requests);
 		BY_PLAYER.put(id, task);
 		QUEUE.add(task);
 		return true;
@@ -48,8 +54,16 @@ public final class FetchManager {
 	 * 仅供管理员调试：用控制台身份跑一个任务。
 	 */
 	public static void submitConsole(MinecraftServer server, ServerLevel level, Item item, String label, int amount) {
-		UUID id = UUID.nameUUIDFromBytes(("sqbot-console:" + label).getBytes(java.nio.charset.StandardCharsets.UTF_8));
-		FetchTask task = new FetchTask(server, id, "CONSOLE", level, item, label, amount);
+		submitConsole(server, level, List.of(new FetchRequest(item, label, amount)));
+	}
+
+	public static void submitConsole(MinecraftServer server, ServerLevel level, List<FetchRequest> requests) {
+		StringBuilder key = new StringBuilder("sqbot-console:");
+		for (FetchRequest request : requests) {
+			key.append(request.item()).append('x').append(request.amount()).append(';');
+		}
+		UUID id = UUID.nameUUIDFromBytes(key.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+		FetchTask task = new FetchTask(server, id, "CONSOLE", level, requests);
 		BY_PLAYER.put(id, task);
 		QUEUE.add(task);
 	}
