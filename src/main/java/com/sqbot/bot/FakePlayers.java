@@ -43,6 +43,21 @@ public final class FakePlayers {
 		}
 	}
 
+	/**
+	 * 清掉假人从玩家操作/旧存档继承来的物理状态：恢复重力、退出飞行、速度与落距清零。
+	 * 出货假人不走 {@code Bot} 的自定义物理，由原版 tick 的重力/碰撞决定下落。
+	 */
+	public static void resetPhysics(ServerPlayer player) {
+		if (player == null) {
+			return;
+		}
+		player.setNoGravity(false);
+		player.setDeltaMovement(Vec3.ZERO);
+		player.fallDistance = 0.0D;
+		player.getAbilities().flying = false;
+		player.onUpdateAbilities();
+	}
+
 	/** 这只在线假人是不是模组自己召唤出来的那一只（名字 + 实体 id 都要对上）。 */
 	public static boolean isOwned(ServerPlayer player) {
 		if (player == null) {

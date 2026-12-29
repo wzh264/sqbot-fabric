@@ -595,6 +595,8 @@ public final class FetchTask {
 				}
 				FakePlayers.markOwned(fake);
 			}
+			// 模组自己的出货假人：清掉旧存档/玩家操作留下的 NoGravity/飞行状态，让它在空中会自然下坠
+			FakePlayers.resetPhysics(fake);
 			boolean hasOldGoods = !FakePlayers.mainEmpty(fake);
 			if (!FakePlayers.hasRoomFor(fake, item)) {
 				// 再也没有空位/堆叠空间：模组自己的假人正常下线（背包存档），换下一个名字

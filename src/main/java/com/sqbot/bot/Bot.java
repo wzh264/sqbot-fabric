@@ -78,6 +78,9 @@ public final class Bot {
 		// 重力、跳跃、落地全部由本类自己算（见 moveOneTick），关掉原版重力避免「双重重力」把跳跃吃掉；
 		// 位移一律走 move()，照样有方块碰撞，不会飘也不会穿墙。
 		player.setNoGravity(true);
+		// 清掉飞行状态（例如玩家飞行时召唤/旧存档留下的 flying），否则会悬空不走重力
+		player.getAbilities().flying = false;
+		player.onUpdateAbilities();
 		player.fallDistance = 0.0D;
 		player.setDeltaMovement(Vec3.ZERO);
 	}
@@ -172,10 +175,28 @@ public final class Bot {
 				closeContainer();
 			}
 		}
-		moveOneTick();
+		if (moveTarget == null || arrived || moveFailed) {
+			// 空闲/已到达/已放弃目标时也要按重力落地：被召在空中、脚下支撑被挖掉时不能一直浮着
+			settleIdle();
+		} else {
+			moveOneTick();
+		}
 		// 位移完全由本模组自己算（带碰撞），把原版 tick 残留的速度清掉，避免速度翻倍或自己往下沉
 		player.setDeltaMovement(Vec3.ZERO);
 		player.fallDistance = 0.0D;
+	}
+
+	/** 没有要走的路线时，若悬空就只施加竖直重力，直到落地。 */
+	private void settleIdle() {
+		if (grounded()) {
+			verticalVelocity = 0.0D;
+			return;
+		}
+		verticalVelocity = Math.max(verticalVelocity - GRAVITY_PER_TICK, -MAX_FALL_SPEED);
+		player.setOnGround(false);
+		player.move(MoverType.SELF, new Vec3(0.0D, verticalVelocity, 0.0D));
+		player.fallDistance = 0.0D;
+		syncChunk();
 	}
 
 	/**
