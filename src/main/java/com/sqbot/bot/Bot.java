@@ -64,6 +64,8 @@ public final class Bot {
 	private int replans;
 	private List<BlockPos> path = new ArrayList<>();
 	private boolean pathPlanned;
+	/** 起点悬空时等落地的 tick 数；超过 200 tick 仍没落地就不再等，按正常流程尝试寻路。 */
+	private int landingWaitTicks;
 	/** 自己维护的竖直速度（跳起来、掉下去都靠它），不从实体上去读，避免和原版 tick 打架。 */
 	private double verticalVelocity;
 
@@ -126,6 +128,7 @@ public final class Bot {
 		this.replans = 0;
 		this.path = new ArrayList<>();
 		this.pathPlanned = false;
+		this.landingWaitTicks = 0;
 		this.verticalVelocity = 0.0D;
 	}
 
@@ -162,6 +165,7 @@ public final class Bot {
 		this.replans = 0;
 		this.path = new ArrayList<>();
 		this.pathPlanned = false;
+		this.landingWaitTicks = 0;
 		this.verticalVelocity = 0.0D;
 	}
 
@@ -210,9 +214,19 @@ public final class Bot {
 			return;
 		}
 		ServerLevel level = level();
-		if (!pathPlanned && !planPath(level)) {
-			failMove("找不到可走的路线");
-			return;
+		if (!pathPlanned) {
+			if (!grounded() && landingWaitTicks < 200) {
+				// 起点还在空中（被召在半空、从平台上掉下来等）：先按重力落地再寻路。
+				// 否则 Find 的起点归不到可站立格，会被误判成“找不到路线”而放弃目标。
+				landingWaitTicks++;
+				settleIdle();
+				return;
+			}
+			landingWaitTicks = 0;
+			if (!planPath(level)) {
+				failMove("找不到可走的路线");
+				return;
+			}
 		}
 
 		Vec3 feet = position();
@@ -395,6 +409,11 @@ public final class Bot {
 		AABB support = new AABB(player.getX() - half, player.getY() - 0.02D, player.getZ() - half,
 				player.getX() + half, player.getY(), player.getZ() + half);
 		return !level().noCollision(support);
+	}
+
+	/** 脚底现在有没有真实支撑；没有就是悬空/正在下落，任务应等它落地再选站位。 */
+	public boolean isGrounded() {
+		return grounded();
 	}
 
 	private boolean planPath(ServerLevel level) {

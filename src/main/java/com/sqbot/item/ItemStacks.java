@@ -16,6 +16,22 @@ public final class ItemStacks {
 	}
 
 	/**
+	 * 这一格算不算玩家要的“目标物品”。
+	 *
+	 * <p>普通物品按物品 id 匹配。**目标本身就是潜影盒时只认空的潜影盒**：装了东西的盒子
+	 * 内容属于别人，玩家要的是能用来装货的空盒，不能把整盒东西一起搬走（1.2.40 起）。</p>
+	 */
+	public static boolean isTarget(ItemStack stack, Item item) {
+		if (stack.isEmpty() || item == null || stack.getItem() != item) {
+			return false;
+		}
+		if (ShulkerBoxes.isShulkerBoxItem(item)) {
+			return ShulkerBoxes.isEmpty(stack);
+		}
+		return true;
+	}
+
+	/**
 	 * 把 stack 尽量塞进 inv：先合并同类同组件，再占空槽。
 	 *
 	 * @return 实际放进去的数量；stack 本身不会被修改
@@ -63,9 +79,17 @@ public final class ItemStacks {
 	 */
 	public static int countWithShulkers(Container container, Item item) {
 		int total = 0;
+		boolean targetIsShulker = ShulkerBoxes.isShulkerBoxItem(item);
 		for (int i = 0; i < container.getContainerSize(); i++) {
 			ItemStack stack = container.getItem(i);
 			if (stack.isEmpty()) {
+				continue;
+			}
+			if (targetIsShulker) {
+				// 要潜影盒只数**直接放着的空盒**：装了东西的同类盒子不算，盒子里面套的盒子也不算
+				if (isTarget(stack, item)) {
+					total += stack.getCount();
+				}
 				continue;
 			}
 			if (stack.getItem() == item) {

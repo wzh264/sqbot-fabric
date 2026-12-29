@@ -30,6 +30,11 @@ public final class ShulkerBoxes {
 		return stack.getItem() instanceof BlockItem blockItem && blockItem.getBlock() instanceof ShulkerBoxBlock;
 	}
 
+	/** 这个物品本身是不是潜影盒（任意颜色）。 */
+	public static boolean isShulkerBoxItem(Item item) {
+		return item instanceof BlockItem blockItem && blockItem.getBlock() instanceof ShulkerBoxBlock;
+	}
+
 	/**
 	 * 一堆潜影盒里有几个盒子。
 	 *

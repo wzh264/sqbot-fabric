@@ -99,6 +99,8 @@ public final class FetchTask {
 	private int rotateCount;
 	private Phase phase = Phase.TRAVEL;
 	private int waitTicks;
+	/** 拾取假人悬空时等它落地已累计的 tick（最长等 200 tick，避免在梯子/水里等永远“悬空”的情况卡死）。 */
+	private int landingWaitTicks;
 	private int finishTicks = -1;
 	/** 因为周围没有可站的位置 / 走不到而跳过的箱子数。 */
 	private int skippedBoxes;
@@ -121,7 +123,8 @@ public final class FetchTask {
 		this.item = item;
 		this.itemLabel = itemLabel;
 		this.needTotal = needTotal;
-		this.packMode = PackingRules.shouldPack(needTotal, item);
+		// 目标本身就是潜影盒时没有“装盒”可言（盒子不能再装进盒子），只按个数取空盒
+		this.packMode = !ShulkerBoxes.isShulkerBoxItem(item) && PackingRules.shouldPack(needTotal, item);
 		this.boundCargo = BindingStore.cargoOf(requesterId);
 	}
 
@@ -335,6 +338,7 @@ public final class FetchTask {
 
 		int estimated = 0;
 		int emptyBoxes = 0;
+		boolean targetIsShulker = ShulkerBoxes.isShulkerBoxItem(item);
 		// 装盒时"去哪儿拿空盒"：含空潜影盒的容器，按够用的数量收进来，取货前先去补齐
 		List<BlockPos> boxSources = new ArrayList<>();
 		int boxesNeeded = packMode ? (int) Math.ceil(needTotal / (double) ShulkerBoxes.capacity(item)) : 0;
@@ -372,6 +376,9 @@ public final class FetchTask {
 				message(requesterName + " 装盒模式：区域里一个空潜影盒都没有，货只能散装倒给出货假人（想装盒就往仓库里放几个空潜影盒）");
 			}
 		}
+		if (targetIsShulker) {
+			SqBotMod.LOGGER.info("[sq] 目标物品是潜影盒：只统计/拿取空的同类潜影盒，装有物品的盒子不动，也不启用装盒模式");
+		}
 
 		long millis = (System.nanoTime() - startedAt) / 1_000_000L;
 		boolean insufficient = boxes.isEmpty() || estimated < needTotal;
@@ -395,6 +402,8 @@ public final class FetchTask {
 				fail("区域内箱子/木桶/潜影盒里没有 " + Text.green(itemLabel) + "，但另外 " + ignoredContainers
 						+ " 个被跳过的容器（漏斗、发射器、投掷器、熔炉等）里有 " + Text.green(ignoredItems + " 个")
 						+ "；这些容器不在白名单里，要取的话得先让管理员放开");
+			} else if (targetIsShulker) {
+				fail("区域内没有找到空的 " + Text.green(itemLabel) + "（装有物品的潜影盒不会被取走），任务终止");
 			} else {
 				fail("区域内没有找到 " + Text.green(itemLabel) + "，任务终止");
 			}
@@ -404,7 +413,9 @@ public final class FetchTask {
 			String hint = ignoredItems > 0
 					? "；另外 " + ignoredContainers + " 个被跳过的容器里还有 " + Text.green(ignoredItems + " 个")
 					: "";
-			fail("区域内 " + Text.green(itemLabel) + " 数量不足，预计只有 " + Text.green(estimated + " 个") + hint + "，任务终止");
+			String emptyHint = targetIsShulker ? "（只算空的潜影盒，装有物品的不算）" : "";
+			fail("区域内 " + Text.green(itemLabel) + " 数量不足，预计只有 " + Text.green(estimated + " 个") + emptyHint
+					+ hint + "，任务终止");
 			return;
 		}
 
@@ -666,6 +677,15 @@ public final class FetchTask {
 			case TRAVEL -> {
 				if (box.equals(picker.currentBox())) {
 					if (picker.moveFailed()) {
+						if (!picker.isGrounded() && landingWaitTicks < 200) {
+							// 在空中判定走不到（例如刚被召唤在半空）：先别跳过箱子，停掉旧目标让 Bot 受重力落地，
+							// 落地后下一 tick 会重新从当前位置选站位
+							landingWaitTicks++;
+							picker.stopMoving();
+							picker.setCurrentBox(null);
+							return;
+						}
+						landingWaitTicks = 0;
 						// 当前的站位真的走不过去：先试这个箱子的下一个候选站位，都不行再跳过这个箱子
 						SqBotMod.LOGGER.warn("[sq] 拾取假人 {} 走到箱子 {} 的站位 {} 被挡住，尝试下一个候选站位",
 								pickerName, box.toShortString(),
@@ -686,6 +706,16 @@ public final class FetchTask {
 						return;
 					}
 				} else {
+					if (!picker.isGrounded() && landingWaitTicks < 200) {
+						// 拾取假人还悬在空中（被召唤/驻留恢复在半空，或刚从高处掉下来）：先让 Bot 的重力把它落回地面，
+						// 再选站位、再寻路。不要因为“起点悬空归不到可站立格”就直接跳过这个箱子。
+						landingWaitTicks++;
+						if (picker.moveTarget() != null) {
+							picker.stopMoving();
+						}
+						return;
+					}
+					landingWaitTicks = 0;
 					picker.stopMoving();
 					picker.setCurrentBox(box);
 					standCandidates = new ArrayList<>(Bot.standCandidatesNear(level, box, picker.position()));
@@ -1031,7 +1061,7 @@ public final class FetchTask {
 			if (stack.isEmpty()) {
 				continue;
 			}
-			boolean target = stack.getItem() == item;
+			boolean target = ItemStacks.isTarget(stack, item);
 			boolean box = ShulkerBoxes.isShulkerBox(stack);
 			// 空潜影盒留在拾取假人身上继续用来装箱，不跟着货一起给出货假人
 			if (!flushLeftovers && !target && (!box || ShulkerBoxes.isEmpty(stack))) {
@@ -1071,7 +1101,7 @@ public final class FetchTask {
 			if (stack.isEmpty()) {
 				continue;
 			}
-			boolean target = stack.getItem() == item;
+			boolean target = ItemStacks.isTarget(stack, item);
 			boolean box = ShulkerBoxes.isShulkerBox(stack);
 			if (flushLeftovers || target || (box && !ShulkerBoxes.isEmpty(stack))) {
 				return true;

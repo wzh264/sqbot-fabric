@@ -145,8 +145,8 @@ public final class ContainerTaker {
 				continue;
 			}
 
-			// 2) 普通槽位里的目标物品
-			if (stack.getItem() == item) {
+			// 2) 直接放着的目标物品（目标本身是潜影盒时只认空盒，见 ItemStacks.isTarget）
+			if (ItemStacks.isTarget(stack, item)) {
 				int take = Math.min(stack.getCount(), remaining);
 				int moved = ItemStacks.insert(dest, stack.copyWithCount(take));
 				if (moved <= 0) {
@@ -162,6 +162,12 @@ public final class ContainerTaker {
 					blocked = true;
 					break;
 				}
+				slot++;
+				continue;
+			}
+
+			// 要的就是潜影盒时：装有东西的盒子一律不动，也不去掏别的潜影盒里面套着的盒子
+			if (ShulkerBoxes.isShulkerBoxItem(item)) {
 				slot++;
 				continue;
 			}
