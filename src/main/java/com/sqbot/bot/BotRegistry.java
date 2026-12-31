@@ -85,6 +85,18 @@ public final class BotRegistry {
 	 * 结果在 {@link #tick(MinecraftServer)} 里确认，成功后会自动登记。
 	 */
 	public static boolean request(String name, ServerLevel level, Vec3 pos, ServerPlayer requester) {
+		return request(name, level, pos, requester, true);
+	}
+
+	/**
+	 * 任务流程触发的召唤：成功/失败只写日志，不向玩家刷“假人已上线”之类的过程提示。
+	 * （玩家只看到任务提交提示和最终汇总；任务自己的超时/失败会用红色提示。）
+	 */
+	public static boolean requestQuiet(String name, ServerLevel level, Vec3 pos, ServerPlayer requester) {
+		return request(name, level, pos, requester, false);
+	}
+
+	private static boolean request(String name, ServerLevel level, Vec3 pos, ServerPlayer requester, boolean notifyChat) {
 		MinecraftServer server = SqBotMod.server();
 		if (name == null || name.isBlank()) {
 			return false;
@@ -99,7 +111,7 @@ public final class BotRegistry {
 		}
 		String lower = key(name);
 		PENDING.removeIf(pending -> key(pending.name).equals(lower));
-		PENDING.add(new Pending(name, requester == null ? null : requester.getUUID(), 60));
+		PENDING.add(new Pending(name, requester == null ? null : requester.getUUID(), 60, notifyChat));
 		HOMES.put(lower, new Home(level.dimension(), pos));
 		saveHomes();
 		FakePlayers.request(server, level, name, pos);
@@ -226,6 +238,16 @@ public final class BotRegistry {
 		return false;
 	}
 
+	/** 让某个还在等待上线的召唤请求不再向玩家发“已上线/召唤失败”聊天提示（任务流程用）。 */
+	public static void quietPending(String name) {
+		String lower = key(name);
+		for (Pending pending : PENDING) {
+			if (key(pending.name).equals(lower)) {
+				pending.notifyChat = false;
+			}
+		}
+	}
+
 	/**
 	 * 每 tick 处理召唤请求，并清理已下线的假人。
 	 */
@@ -241,10 +263,11 @@ public final class BotRegistry {
 			if (player != null) {
 				register(Bot.of(player));
 				iterator.remove();
-				notify(pending.requester, "常驻拾取假人【" + player.getScoreboardName() + "】已上线");
+				notify(pending.requester, "常驻拾取假人【" + player.getScoreboardName() + "】已上线", pending.notifyChat);
 			} else if (--pending.ticks <= 0) {
 				iterator.remove();
-				notify(pending.requester, "召唤常驻拾取假人【" + pending.name + "】失败，服务端可能没装 Carpet 或名字不合法");
+				notify(pending.requester, "召唤常驻拾取假人【" + pending.name + "】失败，服务端可能没装 Carpet 或名字不合法",
+						pending.notifyChat);
 			}
 		}
 	}
@@ -280,10 +303,10 @@ public final class BotRegistry {
 		HOMES.clear();
 	}
 
-	private static void notify(UUID requester, String text) {
+	private static void notify(UUID requester, String text, boolean notifyChat) {
 		SqBotMod.LOGGER.info(text);
 		MinecraftServer server = SqBotMod.server();
-		if (requester == null || server == null) {
+		if (!notifyChat || requester == null || server == null) {
 			return;
 		}
 		ServerPlayer player = server.getPlayerList().getPlayer(requester);
@@ -295,12 +318,14 @@ public final class BotRegistry {
 	private static final class Pending {
 		private final String name;
 		private final UUID requester;
+		private boolean notifyChat;
 		private int ticks;
 
-		private Pending(String name, UUID requester, int ticks) {
+		private Pending(String name, UUID requester, int ticks, boolean notifyChat) {
 			this.name = name;
 			this.requester = requester;
 			this.ticks = ticks;
+			this.notifyChat = notifyChat;
 		}
 	}
 }

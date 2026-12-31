@@ -161,7 +161,7 @@ public final class FetchTask {
 		this.itemLabel = request.label();
 		this.needTotal = request.amount();
 		// 目标本身就是潜影盒时没有“装盒”可言（盒子不能再装进盒子），只按个数取空盒
-		this.packMode = !ShulkerBoxes.isShulkerBoxItem(item) && PackingRules.shouldPack(needTotal, item);
+		this.packMode = item != null && !ShulkerBoxes.isShulkerBoxItem(item) && PackingRules.shouldPack(needTotal, item);
 		shortfallReason = null;
 		boxes.clear();
 		cursor = 0;
@@ -308,8 +308,10 @@ public final class FetchTask {
 				SqBotMod.LOGGER.warn("[sq] {} 背包里有上次任务残留的物品，先塞给出货假人", pickerName);
 			}
 		} else {
+			BotRegistry.quietPending(pickerName);
 			if (!BotRegistry.isPending(pickerName)) {
-				BotRegistry.request(pickerName, level, pickerSpawnPoint(), requester);
+				// 任务触发的自动召唤：不要在聊天里刷“假人已上线”，只写日志；玩家只看到提交提示和最终汇总
+				BotRegistry.requestQuiet(pickerName, level, pickerSpawnPoint(), requester);
 				message(requesterName + " 拾取假人【" + pickerName + "】不在线，正在用 Carpet 召唤它");
 			}
 			pickerWait = 60;
@@ -383,6 +385,12 @@ public final class FetchTask {
 	private void scan() {
 		long startedAt = System.nanoTime();
 		shortfallReason = null;
+		if (item == null) {
+			// 指令里写了无法识别的物品名：不扫描，按“完全没有”记 0 个，交给后面的缺货汇总提示（红色）
+			shortfallReason = "未知物品：" + Text.green(itemLabel);
+			SqBotMod.LOGGER.info("[sq] {}", Text.plain(shortfallReason));
+			return;
+		}
 
 		// 先按区域把区块加载起来，再去扫，避免“远处仓库没人、区块没加载 → 一个容器都扫不到”
 		java.util.Set<BlockPos> candidates = new java.util.LinkedHashSet<>();
@@ -1340,7 +1348,6 @@ public final class FetchTask {
 		StringBuilder plainAll = new StringBuilder();
 		StringBuilder styledAll = new StringBuilder();
 		StringBuilder missingPlain = new StringBuilder();
-		StringBuilder missingStyled = new StringBuilder();
 		for (ItemResult result : results) {
 			totalNeed += result.need();
 			totalGot += result.got();
@@ -1352,15 +1359,14 @@ public final class FetchTask {
 				styledAll.append("、");
 			}
 			plainAll.append(result.label()).append(" × ").append(result.got());
-			styledAll.append(Text.green(result.label() + " × " + result.got()));
 			int missing = Math.max(0, result.need() - result.got());
+			String piece = result.label() + " × " + result.got();
+			styledAll.append(missing > 0 ? Text.red(piece) : Text.green(piece));
 			if (missing > 0) {
 				if (missingPlain.length() > 0) {
 					missingPlain.append("、");
-					missingStyled.append("、");
 				}
 				missingPlain.append(result.label()).append(" 缺 ").append(missing).append(" 个");
-				missingStyled.append(Text.green(result.label() + " 缺 " + missing + " 个"));
 			}
 		}
 		String cargoNames = String.join("、", usedCargoNames);
@@ -1375,8 +1381,8 @@ public final class FetchTask {
 				: "";
 		String skipNote = totalSkipped > 0 ? "，中途跳过了 " + totalSkipped + " 个走不到的箱子" : "";
 		String cargoNote = cargoNames.isEmpty() ? "" : "，货在【" + cargoNames + "】背包里";
-		String missingNote = missingStyled.length() > 0 ? "；缺少：" + missingStyled : "";
-		message(requesterName + " 拾取完毕：" + styledAll + missingNote + cargoNote + packNote + skipNote);
+		String missingNote = missingPlain.length() > 0 ? Text.red("；缺少：" + missingPlain) : "";
+		sendChat(requesterName + " 拾取完毕：" + styledAll + missingNote + cargoNote + packNote + skipNote);
 		if (usedCargoNames.isEmpty() && cargoName == null) {
 			// 一件货都没交接过，不需要等出货假人下线，直接结束
 			done = true;
@@ -1387,7 +1393,7 @@ public final class FetchTask {
 	}
 
 	private void fail(String reason) {
-		message(requesterName + " " + reason);
+		StringBuilder text = new StringBuilder(reason);
 		if (requests.size() > 1) {
 			StringBuilder done = new StringBuilder();
 			for (ItemResult result : results) {
@@ -1396,17 +1402,18 @@ public final class FetchTask {
 				}
 				done.append(result.label()).append(" × ").append(result.got());
 			}
-			message(requesterName + " 多物品任务中止；"
-					+ (done.length() == 0 ? "还没有取完任何物品" : "已取完并交接：" + Text.green(done.toString()))
-					+ "，后面的物品不再继续");
+			text.append(done.length() == 0 ? "（尚未取完任何物品，后面的物品不再继续）"
+					: "（已取完并交接：" + done + "，后面的物品不再继续）");
 		}
+		// 任务无法继续时只发这一条红色提示（提交时的那条不算）
+		sendRed(requesterName + " " + text);
 		cleanup();
 	}
 
 	public void cancel(String reason) {
 		this.cancelled = true;
 		if (reason != null && !reason.isBlank()) {
-			message(requesterName + " " + reason);
+			sendChat(requesterName + " " + reason);
 		}
 	}
 
@@ -1422,12 +1429,23 @@ public final class FetchTask {
 	}
 
 	private void message(String text) {
+		// 过程消息只写控制台日志，不刷屏；玩家只看到提交提示和最终汇总（缺货/失败用红色）
+		SqBotMod.LOGGER.info("[sq] {}", Text.plain(text));
+	}
+
+	/** 发一条聊天消息并写日志（只用于最终汇总、取消提示和错误提示）。 */
+	private void sendChat(String text) {
 		Component component = Text.styled(text);
 		ServerPlayer player = server.getPlayerList().getPlayer(requesterId);
 		if (player != null) {
 			player.sendSystemMessage(component);
 		}
 		SqBotMod.LOGGER.info("[sq] {}", Text.plain(text));
+	}
+
+	/** 整条消息显示为红色（缺货/未知物品/任务无法继续等提示）。 */
+	private void sendRed(String text) {
+		sendChat(Text.red(Text.plain(text)));
 	}
 
 	/** 一种物品成功取完后的结果，给多物品任务的最终汇总用。 */

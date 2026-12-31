@@ -152,6 +152,7 @@ public final class SqCommand {
 		entry(source, "取货流程", "常驻拾取假人 sqbot 走到箱子旁→播放原版开盖动画→一 tick 搬一格，逐格把货搬进自己背包");
 		entry(source, "出货假人", "绑定了专属假人就把货装进它；没绑定就自动召唤 bot1、bot2……，一个装满就下线换下一个，最后一个在「拾取完毕」后 3 秒下线");
 		entry(source, "数量不足/没找到", "有多少取多少并报告这种物品缺多少个，然后继续取后面的物品；整条结束的汇总也会列出缺少清单（1.2.42 起）");
+		entry(source, "聊天提示", "任务进行中只发“已提交拾取任务”和“拾取完毕”两条；缺货、物品名不认识、任务无法继续等用红色提示（1.2.43 起，过程信息只写服务端日志）");
 		entry(source, "取货方式", "模组只把货放进假人背包，玩家自己右键假人取（需服务端装 GCA 类插件）");
 		return 1;
 	}
@@ -178,6 +179,10 @@ public final class SqCommand {
 	private record ParsedSuffix(List<FetchRequest> requests, String error) {
 	}
 
+	/** 宽松解析结果：requests 为 null 表示这一段无法按「名字 + 数量」完整拆开；known 是可识别物品数。 */
+	private record LenientSuffix(List<FetchRequest> requests, int known) {
+	}
+
 	/**
 	 * 把 "/sq 物品 数量 [物品 数量 ...]" 解析成按顺序的多种物品需求。
 	 *
@@ -199,6 +204,13 @@ public final class SqCommand {
 		}
 		ParsedSuffix parsed = parseSuffix(tokens, 0, new HashMap<>(), usage);
 		if (parsed.requests == null) {
+			// 严格解析失败（通常是某个物品名写错了）：再按“数量前面的名字”宽松拆一次，
+			// 不认识的物品保留成 item=null 的请求，让同一个指令里其他能识别的物品照常执行；
+			// 最终提交提示和总汇总会把未知物品标红。
+			LenientSuffix lenient = parseLenientSuffix(tokens, 0, new HashMap<>());
+			if (lenient.requests != null) {
+				return lenient.requests;
+			}
 			throw new IllegalArgumentException(parsed.error == null ? usage : parsed.error);
 		}
 		return parsed.requests;
@@ -250,6 +262,62 @@ public final class SqCommand {
 		ParsedSuffix failed = new ParsedSuffix(null, error);
 		memo.put(start, failed);
 		return failed;
+	}
+
+	/**
+	 * 宽松解析：允许物品名识别不出来（item 为 null，label 用玩家写的原文）。
+	 * 仍然要求每一段都是「非空的物品名 + 合法数量」并完整覆盖整串；优先让尽量多的物品被正确识别，
+	 * 同样可识别数量时取更早的数量位置（即更短的名字），所以 /sq 石头 1 发射机 1 会拆成
+	 * 石头 ×1（有效）和 发射机 ×1（未知），而不是把“石头 1 发射机”当成一个未知物品。
+	 */
+	private static LenientSuffix parseLenientSuffix(String[] tokens, int start, Map<Integer, LenientSuffix> memo) {
+		if (memo.containsKey(start)) {
+			return memo.get(start);
+		}
+		if (start == tokens.length) {
+			LenientSuffix empty = new LenientSuffix(new ArrayList<>(), 0);
+			memo.put(start, empty);
+			return empty;
+		}
+		LenientSuffix best = new LenientSuffix(null, -1);
+		for (int amountIndex = start + 1; amountIndex < tokens.length; amountIndex++) {
+			Integer amount = tryParseAmount(tokens[amountIndex]);
+			if (amount == null || amount <= 0 || amount > 1000000) {
+				continue;
+			}
+			String name = joinTokens(tokens, start, amountIndex);
+			if (name.isEmpty()) {
+				continue;
+			}
+			Item item = resolveItem(name);
+			if (item == null && hasNumericToken(tokens, start, amountIndex)) {
+				// 数字 token 已经被当作数量分隔，不能再被吞进未知物品名里（例如“石头 0 玻璃 1”不能被当成一个怪名字）
+				continue;
+			}
+			LenientSuffix rest = parseLenientSuffix(tokens, amountIndex + 1, memo);
+			if (rest.requests == null) {
+				continue;
+			}
+			int known = (item != null ? 1 : 0) + rest.known;
+			if (best.requests != null && known <= best.known) {
+				continue;
+			}
+			List<FetchRequest> result = new ArrayList<>();
+			result.add(new FetchRequest(item, item != null ? displayName(item) : name, amount));
+			result.addAll(rest.requests);
+			best = new LenientSuffix(result, known);
+		}
+		memo.put(start, best);
+		return best;
+	}
+
+	private static boolean hasNumericToken(String[] tokens, int from, int to) {
+		for (int i = from; i < to; i++) {
+			if (tryParseAmount(tokens[i]) != null) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	private static Integer tryParseAmount(String token) {
@@ -312,7 +380,12 @@ public final class SqCommand {
 		try {
 			requests = parseRequests(StringArgumentType.getString(context, "request"), FETCH_USAGE);
 		} catch (IllegalArgumentException e) {
-			source.sendFailure(Component.literal(e.getMessage()));
+			// 格式错误/物品名无法解析：红色提示
+			source.sendFailure(Text.styled(Text.red(e.getMessage())));
+			return 0;
+		}
+		if (!hasKnownItem(requests)) {
+			source.sendFailure(Text.styled(Text.red("未知物品：" + unknownLabels(requests) + "，任务未提交；" + FETCH_USAGE)));
 			return 0;
 		}
 		if (FetchManager.hasTask(player.getUUID())) {
@@ -340,9 +413,38 @@ public final class SqCommand {
 			if (summary.length() > 0) {
 				summary.append("、");
 			}
-			summary.append(Text.green(request.label() + " × " + request.amount()));
+			String piece = request.label() + " × " + request.amount();
+			if (request.item() == null) {
+				// 物品名无法识别：在提交提示里就标红，任务仍会继续处理其他能识别的物品
+				summary.append(Text.red(piece + "（未知物品）"));
+			} else {
+				summary.append(Text.green(piece));
+			}
 		}
 		return summary.toString();
+	}
+
+	private static boolean hasKnownItem(List<FetchRequest> requests) {
+		for (FetchRequest request : requests) {
+			if (request.item() != null) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private static String unknownLabels(List<FetchRequest> requests) {
+		StringBuilder labels = new StringBuilder();
+		for (FetchRequest request : requests) {
+			if (request.item() != null) {
+				continue;
+			}
+			if (labels.length() > 0) {
+				labels.append("、");
+			}
+			labels.append(request.label()).append(" × ").append(request.amount());
+		}
+		return labels.toString();
 	}
 
 	private static final java.util.Map<String, Item> NAME_INDEX = new java.util.HashMap<>();
@@ -931,7 +1033,11 @@ public final class SqCommand {
 		try {
 			requests = parseRequests(StringArgumentType.getString(context, "request"), DEBUG_USAGE);
 		} catch (IllegalArgumentException e) {
-			source.sendFailure(Component.literal(e.getMessage()));
+			source.sendFailure(Text.styled(Text.red(e.getMessage())));
+			return 0;
+		}
+		if (!hasKnownItem(requests)) {
+			source.sendFailure(Text.styled(Text.red("未知物品：" + unknownLabels(requests) + "，任务未提交；" + DEBUG_USAGE)));
 			return 0;
 		}
 		FetchManager.submitConsole(source.getServer(), source.getLevel(), requests);
